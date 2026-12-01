@@ -56,7 +56,8 @@
   nudge_grad = 3,
   ! Wind is separately constrained above the tallest active BL.
   wind_tau_bl_hours = 5.0,   ! weak U,V relaxation within BL
-  wind_transition_m = 200.0 ! smooth cubic layer above BL
+  wind_transition_m = 200.0, ! smooth cubic layer above BL
+  ug_ref_offset_m = 200.0  ! reference UG/VG winds Hmax + 200m
   ! n_p_levels = 12,
   ! pressure_levels = 700., 750., 775., 800., 825., 850., 875., 900., 925., 950., 975., 1000.
 /

@@ -63,6 +63,13 @@ program test_wind_nudging
   call bl_relative_ugvg(250.,z,p_pa,plev,uera,vera, &
                         ug,vg,p_ref,status)
   if (status /= -1) error stop 'No missing-value fail-fast'
+
+  ! A valid reference bracket still works if only 850 hPa is missing.
+  uera(2)=(1000.-plev(2))/10.
+  call bl_relative_ugvg(250.,z,p_pa,plev,uera,vera, &
+                        ug,vg,p_ref,status)
+  if (status /= 0) error stop 'Valid target needs no 850 fallback'
+  call expect(ug,2.)
   print *, "PASS: ERA5 wind coefficient and BL-relative UG/VG tests"
 contains
   subroutine expect(actual, expected)

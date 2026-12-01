@@ -27,6 +27,7 @@ PROGRAM ABL
   use omp_lib
   use mod_io
   use physics_vars, only: ztop, rlb, ct_atmos
+  use wind_nudging, only: bl_relative_ugvg
 
   !-------------! Inputs needed are:
   !.  albedo - Surface albedo
@@ -160,6 +161,14 @@ PROGRAM ABL
   INTEGER :: do_merge_columns, do_tiling, merge_seconds, do_si_coupling, use_d2m, do_si_ics, nudge_q2m, nudge_level, read_sst
   REAL :: nudge_above_bl, nudge_in_bl, fac_perc_per_min, fac_to_increment
   REAL :: wind_tau_bl_hours, wind_transition_m, blht_raw
+  REAL :: ug_ref_offset_m, ug_column, vg_column
+  REAL :: ug_p_ref, ug_z_ref, proxy_w, proxy_sum_w
+  INTEGER :: ug_proxy_status
+  REAL, PARAMETER :: era5_plev(12) = &
+    [1000.,975.,950.,925.,900.,875.,850.,825.,800.,775.,750.,700.]
+  REAL, DIMENSION(:,:), ALLOCATABLE :: ug_proxy_out, vg_proxy_out
+  REAL, DIMENSION(:,:), ALLOCATABLE :: ug_ref_z_out, ug_ref_p_out, ug_status_out
+  REAL, DIMENSION(:), ALLOCATABLE :: p_proxy
   REAL, PARAMETER :: blht_decay_seconds = 300.0
   INTEGER :: nudge_grad
   INTEGER :: print_out
@@ -200,7 +209,7 @@ PROGRAM ABL
   namelist /seaice_info/ ni, do_si_coupling, do_si_ics, seaice_ics_dir, si_ics_ftype, read_sst 
   namelist /forcing_info/ forcing_dir, repeat_forcing, use_d2m, nudge_q2m, nudge_level, &
           nudge_above_bl, nudge_in_bl, nudge_grad, &
-          wind_tau_bl_hours, wind_transition_m
+          wind_tau_bl_hours, wind_transition_m, ug_ref_offset_m
   namelist /constants_info/ ztop, rlb, ct_atmos, const_ct_ice, const_z0, &
           const_sic_init, const_sit_init, const_snt_init, const_albedo, const_semis
   namelist /debug_info/ print_out
@@ -208,6 +217,7 @@ PROGRAM ABL
   ! Defaults retain compatibility with setup_info files without the new keys.
   wind_tau_bl_hours = 5.0
   wind_transition_m = 200.0
+  ug_ref_offset_m = 200.0
   open(unit=10, file='setup_info.nml', status='old')
   read(10, nml=grid_info)
   read(10, nml=time_info)
@@ -227,8 +237,9 @@ PROGRAM ABL
   read(10, nml=debug_info)
 
   close(10)
-  if (wind_tau_bl_hours.le.0. .or. wind_transition_m.le.0.) &
-    stop 'Wind relaxation time and transition width must be positive'
+  if (wind_tau_bl_hours.le.0. .or. wind_transition_m.le.0. .or. &
+      ug_ref_offset_m.le.0.) &
+    stop 'Wind relaxation time, transition width and UG offset must be positive'
 
   ! Initialization parameters (for compatibility with REAL*8 in function)
   !REAL(KIND=dbl) :: u_in, v_in, p_in, q_in, t_in
@@ -299,6 +310,13 @@ PROGRAM ABL
   !===================Allocate arrays
   ALLOCATE(ustar(mgr,ngr))
   ALLOCATE(taur, blht, rif_blht, blht_max, sst, mold = ustar)
+  ALLOCATE(ug_proxy_out,vg_proxy_out,ug_ref_z_out,ug_ref_p_out, &
+           ug_status_out,mold=ustar)
+  ug_proxy_out=-9999.
+  vg_proxy_out=-9999.
+  ug_ref_z_out=-9999.
+  ug_ref_p_out=-9999.
+  ug_status_out=-9999.
   ALLOCATE(z0(mgr,ngr,ncat)) !! NEW
   ALLOCATE(albedo, semis, ct_ice, dzeta, sit, sic, snt, mold = z0) !! NEW
   ALLOCATE(tld(mgr,ngr,nj))
@@ -970,6 +988,11 @@ PROGRAM ABL
   call srfv_all%add_var("T0")
   call srfv_all%add_var("blht")
   call srfv_all%add_var("blht_nudge")
+  call srfv_all%add_var("ug_proxy")
+  call srfv_all%add_var("vg_proxy")
+  call srfv_all%add_var("ug_ref_z")
+  call srfv_all%add_var("ug_ref_p_hpa")
+  call srfv_all%add_var("ug_proxy_status")
   call srfv_all%add_var("blht_col1")
   if (ncat.gt.1) then
       call srfv_all%add_var("blht_col2")
@@ -1174,11 +1197,13 @@ PROGRAM ABL
 !$OMP& PRIVATE(u_sum_cat, v_sum_cat, t_sum_cat, q_sum_cat, qi_sum_cat, e_sum_cat, ep_sum_cat) &
 !$OMP& PRIVATE(uw_sum_cat, vw_sum_cat, km_sum_cat, kh_sum_cat, ustar_sum_cat, p_sum_cat) &
 !$OMP& PRIVATE(tld_sum_cat, blht_sum_cat, rif_blht_sum_cat) &
-!$OMP& PRIVATE(u_era_tile, v_era_tile, blht_raw) &
+!$OMP& PRIVATE(u_era_tile, v_era_tile, blht_raw, p_proxy) &
+!$OMP& PRIVATE(ug_column, vg_column, ug_p_ref, ug_z_ref) &
+!$OMP& PRIVATE(proxy_w, proxy_sum_w, ug_proxy_status) &
 !$OMP& PRIVATE(area_conc_ow, area_conc, slon, jd, ha, do_merge_columns) &
 !$OMP& FIRSTPRIVATE(time, merge_cnt, loaded_already)
 
-  allocate(u_era_tile(nj,ncat), v_era_tile(nj,ncat))
+  allocate(u_era_tile(nj,ncat), v_era_tile(nj,ncat), p_proxy(nj))
   tid = omp_get_thread_num()
 
   !$OMP CRITICAL
@@ -1560,6 +1585,49 @@ PROGRAM ABL
 
             endif
 
+            ! Shared momentum forcing for ALL active categories.
+            ! Use previous-step area-mean p(z) and Hmax+offset.
+            ! The source category pressure arrays are initialized
+            ! before the first timestep; p(m,n,:) is not.
+            p_proxy=0.
+            proxy_sum_w=0.
+            do n_si=1,ncat
+              if (do_tiling.eq.0) then
+                proxy_w=1.
+              elseif (n_si.eq.ncat) then
+                proxy_w=max(0.,1.-sum(sic(m,n,1:ncat-1)))
+              else
+                proxy_w=max(0.,sic(m,n,n_si))
+              endif
+              if (proxy_w.gt.0.) then
+                p_proxy=p_proxy+proxy_w*p_each_cat(m,n,:,n_si)
+                proxy_sum_w=proxy_sum_w+proxy_w
+              endif
+            enddo
+            if (proxy_sum_w.gt.0.) then
+              p_proxy=p_proxy/proxy_sum_w
+            else
+              p_proxy=p_each_cat(m,n,:,1)
+            endif
+
+            if (blht_max(m,n).gt.0.) then
+              ug_z_ref=blht_max(m,n)+ug_ref_offset_m
+            else
+              ug_z_ref=-1.
+            endif
+            call bl_relative_ugvg(ug_z_ref,zm,p_proxy,era5_plev, &
+                  u_hPa(m,n,:),v_hPa(m,n,:),ug_column,vg_column, &
+                  ug_p_ref,ug_proxy_status)
+            if (ug_proxy_status.lt.0) then
+              print *, 'Invalid ERA5 U/V forcing at m,n=',m,n
+              error stop 'No valid BL-relative or 850 hPa wind'
+            endif
+            ug_proxy_out(m,n)=ug_column
+            vg_proxy_out(m,n)=vg_column
+            ug_ref_z_out(m,n)=ug_z_ref
+            ug_ref_p_out(m,n)=ug_p_ref
+            ug_status_out(m,n)=real(ug_proxy_status)
+
             do n_si = 1, ncat
 
                 ! Update first q level with that from ERA5
@@ -1582,6 +1650,7 @@ PROGRAM ABL
                 call Integrate_NeXtSIM_ABL( &
                   albedo(m,n,n_si),                                         & ! Internal or from coupler?
                   t_hPa(m,n,:), u_hPa(m,n,:), v_hPa(m,n,:),                 &
+                  ug_column,vg_column,                                       &
                   sdlw, sdsw,                                               & ! From file
                   slon,                                                     & ! See above
                   semis(m,n,n_si),                                          & ! Internal or from coupler?
@@ -1774,6 +1843,11 @@ PROGRAM ABL
           call srfv_all%append_var("T0", t(:,:,1))
           call srfv_all%append_var("blht", blht)
           call srfv_all%append_var("blht_nudge", blht_max)
+          call srfv_all%append_var("ug_proxy", ug_proxy_out)
+          call srfv_all%append_var("vg_proxy", vg_proxy_out)
+          call srfv_all%append_var("ug_ref_z", ug_ref_z_out)
+          call srfv_all%append_var("ug_ref_p_hpa", ug_ref_p_out)
+          call srfv_all%append_var("ug_proxy_status", ug_status_out)
           call srfv_all%append_var("blht_col1", blht_each_cat(:,:,1))
           if (ncat.gt.1) then
               call srfv_all%append_var("blht_col2", blht_each_cat(:,:,2))
@@ -1937,7 +2011,7 @@ PROGRAM ABL
 
     enddo
   enddo
-  deallocate(u_era_tile, v_era_tile)
+  deallocate(u_era_tile, v_era_tile, p_proxy)
 !$OMP END PARALLEL
 
   CONTAINS

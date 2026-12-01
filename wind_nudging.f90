@@ -58,11 +58,14 @@ contains
         size(v_era) /= nl) return
 
     k850 = minloc(abs(levels_hpa - 850.), dim=1)
-    if (.not. valid_wind(u_era(k850), v_era(k850))) return
-    ug = u_era(k850)
-    vg = v_era(k850)
-    p_ref_hpa = levels_hpa(k850)
-    status = 2
+    ! A valid target can be used even when the 850 hPa fallback is
+    ! missing; only the fallback path requires 850 hPa to be valid.
+    if (valid_wind(u_era(k850), v_era(k850))) then
+      ug = u_era(k850)
+      vg = v_era(k850)
+      p_ref_hpa = levels_hpa(k850)
+      status = 2
+    endif
 
     if (.not. ieee_is_finite(z_ref)) return
     if (z_ref < z(1) .or. z_ref > z(n)) return
@@ -103,7 +106,7 @@ contains
 
     if (k == nl .or. (k == 1 .and. status == 1)) then
       if (.not. valid_wind(u_era(k), v_era(k))) then
-        status = 3
+        if (status /= -1) status = 3
         return
       endif
       ug = u_era(k)
@@ -114,7 +117,11 @@ contains
 
     if (.not. valid_wind(u_era(k),v_era(k)) .or. &
         .not. valid_wind(u_era(k+1),v_era(k+1))) then
-      status = 3
+      if (valid_wind(u_era(k850), v_era(k850))) then
+        status = 3
+      else
+        status = -1
+      endif
       return
     endif
     w = (p_target-levels_hpa(k))/ &

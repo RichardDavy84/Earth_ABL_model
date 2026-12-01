@@ -1,7 +1,10 @@
 program test_wind_nudging
-  use wind_nudging, only: era5_wind_alpha
+  use wind_nudging, only: era5_wind_alpha,bl_relative_ugvg
   implicit none
   real :: weak, mid
+  real :: z(3), p_pa(3), plev(12), uera(12), vera(12)
+  real :: ug, vg, p_ref
+  integer :: k, status
   weak = 1.0 - exp(-10.0 / (5.0 * 3600.0))
   call expect(era5_wind_alpha(100.,250.,200.,10.,18000.,975.), weak)
   call expect(era5_wind_alpha(450.,250.,200.,10.,18000.,975.), 1.)
@@ -11,7 +14,56 @@ program test_wind_nudging
   call expect(era5_wind_alpha(450.,250.,200.,10.,18000.,690.), 0.)
   ! A failed BL diagnosis should keep the entire model weakly nudged.
   call expect(era5_wind_alpha(1000.,2000.,200.,10.,18000.,850.), weak)
-  print *, "PASS: ERA5 wind blending coefficient tests"
+  ! Synthetic pressure profile and winds: U=(1000-p)/10.
+  z=[0.,500.,1000.]
+  p_pa=[101000.,95000.,89000.]
+  plev=[1000.,975.,950.,925.,900.,875.,850.,825., &
+        800.,775.,750.,700.]
+  do k=1,12
+    uera(k)=(1000.-plev(k))/10.
+    vera(k)=-uera(k)*0.5
+  enddo
+
+  ! BL=50m, offset=200m gives reference at 250m -> 980 hPa.
+  call bl_relative_ugvg(250.,z,p_pa,plev,uera,vera, &
+                        ug,vg,p_ref,status)
+  if (status /= 0) error stop 'Bad interpolated proxy status'
+  call expect(p_ref,980.)
+  call expect(ug,2.)
+  call expect(vg,-1.)
+
+  ! Heights above model top fall back to available ERA5 850 hPa.
+  call bl_relative_ugvg(1500.,z,p_pa,plev,uera,vera, &
+                        ug,vg,p_ref,status)
+  if (status /= 2) error stop 'Missing out-of-column fallback'
+  call expect(ug,15.)
+  call expect(vg,-7.5)
+  call expect(p_ref,850.)
+
+  ! Below 1000 hPa coverage, clamp to 1000, not extrapolate.
+  p_pa(1)=102000.
+  call bl_relative_ugvg(0.,z,p_pa,plev,uera,vera, &
+                        ug,vg,p_ref,status)
+  if (status /= 1) error stop 'Bad lower-level clamp status'
+  call expect(ug,0.)
+  call expect(vg,0.)
+  call expect(p_ref,1000.)
+
+  ! A missing bracketing level uses the 850 hPa fallback.
+  p_pa(1)=101000.
+  uera(2)=-9999.
+  call bl_relative_ugvg(250.,z,p_pa,plev,uera,vera, &
+                        ug,vg,p_ref,status)
+  if (status /= 3) error stop 'Bad missing-value fallback'
+  call expect(ug,15.)
+  call expect(p_ref,850.)
+
+  ! If even 850 hPa is invalid, signal an error; never return -9999.
+  uera(7)=-9999.
+  call bl_relative_ugvg(250.,z,p_pa,plev,uera,vera, &
+                        ug,vg,p_ref,status)
+  if (status /= -1) error stop 'No missing-value fail-fast'
+  print *, "PASS: ERA5 wind coefficient and BL-relative UG/VG tests"
 contains
   subroutine expect(actual, expected)
     real, intent(in) :: actual, expected

@@ -19,7 +19,8 @@ c  zm(j)-  mean varable nodes coordinates (u, v, t, q & qi)            *
 c  zt(j)-  turbulent quantities (e, ep, uw, vw, wt, wq, wqi, km & kh)  *
 c***********************************************************************
 
-      SUBROUTINE Integrate_NeXtSIM_ABL(albedo,t_hPa,u_hPa,v_hPa,lw,sw,
+      SUBROUTINE Integrate_NeXtSIM_ABL(albedo,t_hPa,u_hPa,v_hPa,
+     1    ug_proxy_in,vg_proxy_in,lw,sw,
 c     1    ntlw, ntsw, mslhf, msshf,
      1    slon,
      1    semis,rlat,z0_in,
@@ -117,7 +118,7 @@ C      REAL t850,height_t850,u_in,v_in
       REAL albedo,semis,rlat !,emis
 c      INTEGER Location
 c      REAL*8 u_in,v_in
-      REAL ustar_in,z0_in
+      REAL ustar_in,z0_in,ug_proxy_in,vg_proxy_in
       INTEGER ds_in
 
       INTEGER nplev
@@ -185,10 +186,12 @@ c---------Function used for calculating saturated specific humidity
 c===================Set constants
       p0=p(1)                        ! Surface pressure for dust component
 
-c     Refresh approximate geostrophic forcing for this grid cell.
-c     ERA5 850 hPa is input index 7. This remains a proxy.
-      ug = u_hPa(7)
-      vg = v_hPa(7)
+c     Shared ERA5 wind proxy sampled at Hmax+200 m. It is calculated
+c     once in ABL.f90 from active-tile pressure; no per-tile variation.
+c     In the momentum solver this acts as geostrophic forcing, but
+c     is still only a proxy for the pressure-gradient acceleration.
+      ug = ug_proxy_in
+      vg = vg_proxy_in
       ustar = ustar_in
       z0 = z0_in
       ds = ds_in

@@ -1,5 +1,12 @@
 # ERA5 winds above the tallest active ABL: diagnostic implementation
 
+**BL-relative UG/VG extension (December 2026):** This experimental
+branch now samples a shared geostrophic-wind *proxy* at Hmax+200 m
+instead of using fixed ERA5 850 hPa winds in the momentum solver.
+See [Experiment 1](EXPERIMENT1_BL_RELATIVE_UGVG.md) for the new
+method, status diagnostics and fixed-forcing validation.
+
+
 This branch is an experimental change to the Earth_ABL_model. It is intended
 for controlled comparisons with Heather's fixed-ERA5 wind runs. It is not a
 validated production momentum-forcing scheme.
@@ -47,8 +54,8 @@ reference is moved after hydrostatic p(z) recomputation.
   blending function; same factor for U and V.
 - `Command_module_for_NeXtSIM.for_20261001`: updated interpolation
   sequence; separate post-solver wind correction; top-boundary flag;
-  refresh current column's ERA5 850 hPa geostrophic-wind **proxy**
-  and surface roughness.
+  use the shared Hmax+200 m ERA5 geostrophic-wind **proxy**
+  supplied by the driver, and refresh surface roughness.
 - `Physics.for`: conditional ERA5 Dirichlet U/V at the model top;
   otherwise original zero-gradient top.
 - `ABL.f90`: shared active-tile BL top and conservative filtering;
@@ -102,9 +109,10 @@ forcing (`repeat_forcing=-1`), and `nudge_level=0`.
 
 ## Scientific and numerical limitations
 
-- The existing model still treats ERA5's 850 hPa U/V as a **proxy**
-  for geostrophic wind. Computing pressure-gradient forcing from
-  geopotential remains separate future work.
+- The model now treats ERA5's U/V at Hmax+200 m as a **proxy**
+  for geostrophic wind (850 hPa on startup or when necessary).
+  Computing pressure-gradient forcing from geopotential remains
+  separate future work.
 - An invalid BL diagnosis suppresses exact forcing until the
   model produces a valid BL top; inspect early-time output.
 - At a high BL top or a shallow model domain, there may be no levels

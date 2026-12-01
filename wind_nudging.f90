@@ -106,7 +106,11 @@ contains
 
     if (k == nl .or. (k == 1 .and. status == 1)) then
       if (.not. valid_wind(u_era(k), v_era(k))) then
-        if (status /= -1) status = 3
+        if (valid_wind(u_era(k850), v_era(k850))) then
+          status = 3
+        else
+          status = -1
+        endif
         return
       endif
       ug = u_era(k)

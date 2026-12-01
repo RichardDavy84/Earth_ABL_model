@@ -40,8 +40,10 @@ use the previous fixed 850 hPa proxy and record status=2.
 **Pressure-range fallback:** if the requested pressure is outside
 1000–700 hPa, use the nearest available end pressure, *without
 extrapolating*, and record status=1. If a required ERA5 U/V pair is
-missing or invalid, revert to 850 hPa (status=3). If even 850 hPa
-wind is invalid, the run aborts instead of using missing values.
+missing or invalid, revert to 850 hPa (status=3) if available.
+If the requested ERA5 U/V pair is valid, it can be used even when
+850 hPa is missing. If neither is valid, the run aborts rather
+than injecting missing values.
 
 The sampled U/V are **not guaranteed to equal true geostrophic wind**.
 They approximate the horizontally driven momentum forcing using a

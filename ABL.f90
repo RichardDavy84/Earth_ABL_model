@@ -1468,7 +1468,8 @@ PROGRAM ABL
                 vw_each_cat(m,n,:,:),wt_each_cat(m,n,:,:),wq_each_cat(m,n,:,:),wqi_each_cat(m,n,:,:),  &
                 km_each_cat(m,n,:,:),kh_each_cat(m,n,:,:),ustar_each_cat(m,n,:),p_each_cat(m,n,:,:),   &
                 tld_each_cat(m,n,:,:),blht_each_cat(m,n,:),rif_blht_each_cat(m,n,:),gflux(m,n,:),      &
-                h0(m,n,:),e0(m,n,:))
+                h0(m,n,:),e0(m,n,:),zsoil(m,n,:,:),dedzs(m,n,:,:),dzeta(m,n,:), &
+                ct_ice(m,n,:),sit(m,n,:),snt(m,n,:),sst(m,n))
 
             if (loaded_already.eq.0) then
                 t_hPa(m,n,12) = hourint(tint, t700_now%get_point(m,n), t700_next%get_point(m,n))
@@ -1650,6 +1651,10 @@ PROGRAM ABL
             ug_status_out(m,n)=real(ug_proxy_status)
 
             do n_si = 1, ncat
+                ! In fixed-thickness experiments an inactive tile cannot
+                ! acquire area within this step. Interactive melt modes
+                ! retain the old integration path until coupling is revised.
+                if (tile_fraction(n_si)<=0. .and. do_si_coupling==-1) cycle
 
                 ! Update first q level with that from ERA5
                 if (nudge_q2m.eq.1) then

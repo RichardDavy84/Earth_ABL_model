@@ -27,7 +27,7 @@ PROGRAM ABL
   use omp_lib
   use mod_io
   use physics_vars, only: ztop, rlb, ct_atmos
-  use wind_nudging, only: bl_relative_ugvg
+  use wind_nudging, only: bl_relative_ugvg, canonical_tile_fractions, max_active_bl
 
   !-------------! Inputs needed are:
   !.  albedo - Surface albedo
@@ -157,12 +157,14 @@ PROGRAM ABL
    u_sum_cat,v_sum_cat,t_sum_cat,q_sum_cat,qi_sum_cat,e_sum_cat,ep_sum_cat,uw_sum_cat,vw_sum_cat,wt_sum_cat, &
     wq_sum_cat, wqi_sum_cat, km_sum_cat, kh_sum_cat, p_sum_cat,tld_sum_cat
   REAL :: blht_sum_cat, rif_blht_sum_cat, ustar_sum_cat
-  REAL :: area_conc, area_conc_ow
+  REAL :: area_conc
+  REAL, ALLOCATABLE :: tile_fraction(:)
+  LOGICAL :: fractions_ok
   INTEGER :: do_merge_columns, do_tiling, merge_seconds, do_si_coupling, use_d2m, do_si_ics, nudge_q2m, nudge_level, read_sst
   REAL :: nudge_above_bl, nudge_in_bl, fac_perc_per_min, fac_to_increment
   REAL :: wind_transition_m, blht_raw
   REAL :: ug_ref_offset_m, ug_column, vg_column
-  REAL :: ug_p_ref, ug_z_ref, proxy_w, proxy_sum_w
+  REAL :: ug_p_ref, ug_z_ref
   INTEGER :: ug_proxy_status
   REAL, PARAMETER :: era5_plev(12) = &
     [1000.,975.,950.,925.,900.,875.,850.,825.,800.,775.,750.,700.]
@@ -344,7 +346,7 @@ PROGRAM ABL
   ALLOCATE(gflux(mgr,ngr,ncat))
   ALLOCATE(lw_net,sw_net,h0,e0,mold=gflux)
 
-  ALLOCATE(sic_before(ncat))
+  ALLOCATE(sic_before(ncat),tile_fraction(ncat))
 
   if (print_out.eq.1) then
       print *, "allocated arrays"
@@ -921,6 +923,9 @@ PROGRAM ABL
       zsoil(m,n,:,:) = 0.
 
       call check_seaice_values(sic(m,n,:),sit(m,n,:),snt(m,n,:),ncat)
+      call canonical_tile_fractions(sic(m,n,:),do_tiling.ne.0,tile_fraction,fractions_ok)
+      if (.not. fractions_ok) error stop 'Invalid initial tile fractions'
+      sic(m,n,:)=tile_fraction
 
       do n_si = 1,ncat
           if (print_out.eq.1) then
@@ -1198,8 +1203,8 @@ PROGRAM ABL
 !$OMP& PRIVATE(tld_sum_cat, blht_sum_cat, rif_blht_sum_cat) &
 !$OMP& PRIVATE(u_era_tile, v_era_tile, blht_raw, p_proxy) &
 !$OMP& PRIVATE(ug_column, vg_column, ug_p_ref, ug_z_ref) &
-!$OMP& PRIVATE(proxy_w, proxy_sum_w, ug_proxy_status) &
-!$OMP& PRIVATE(area_conc_ow, area_conc, slon, jd, ha, do_merge_columns) &
+!$OMP& PRIVATE(tile_fraction, fractions_ok, ug_proxy_status, sic_before) &
+!$OMP& PRIVATE(area_conc, slon, jd, ha, do_merge_columns) &
 !$OMP& FIRSTPRIVATE(time, merge_cnt, loaded_already)
 
   allocate(u_era_tile(nj,ncat), v_era_tile(nj,ncat), p_proxy(nj))
@@ -1382,8 +1387,14 @@ PROGRAM ABL
               q2m = hourint(tint, q2m_now%get_point(m,n), q2m_next%get_point(m,n))
             endif
 
-            ! Keep track of previous sic in case any were zero
-            sic_before = sic(m,n,:)
+            call canonical_tile_fractions(sic(m,n,:),do_tiling.ne.0,tile_fraction,fractions_ok)
+            if (.not. fractions_ok) then
+              print *, 'Invalid tile fractions at m,n=',m,n,sic(m,n,:)
+              error stop 'Invalid tile fractions'
+            endif
+            sic(m,n,:)=tile_fraction
+            ! Keep track of the same canonical fractions before area changes.
+            sic_before = tile_fraction
 
             if (do_si_ics.eq.3) then
                 ! This is where we decide what this day's SIC should be
@@ -1425,6 +1436,12 @@ PROGRAM ABL
 !            enddo
 !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
 
+            call canonical_tile_fractions(sic(m,n,:),do_tiling.ne.0,tile_fraction,fractions_ok)
+            if (.not. fractions_ok) then
+              print *, 'Invalid tile fractions at m,n=',m,n,sic(m,n,:)
+              error stop 'Invalid tile fractions'
+            endif
+            sic(m,n,:)=tile_fraction
             call reinitialize_columns(sic_before,sic(m,n,:),ncat,nj,ni,tsoil(m,n,:,:),                 &
                 u_each_cat(m,n,:,:),v_each_cat(m,n,:,:),t_each_cat(m,n,:,:),q_each_cat(m,n,:,:),       &
                 qi_each_cat(m,n,:,:),e_each_cat(m,n,:,:),ep_each_cat(m,n,:,:),uw_each_cat(m,n,:,:),    &
@@ -1589,25 +1606,10 @@ PROGRAM ABL
             ! The source category pressure arrays are initialized
             ! before the first timestep; p(m,n,:) is not.
             p_proxy=0.
-            proxy_sum_w=0.
             do n_si=1,ncat
-              if (do_tiling.eq.0) then
-                proxy_w=1.
-              elseif (n_si.eq.ncat) then
-                proxy_w=max(0.,1.-sum(sic(m,n,1:ncat-1)))
-              else
-                proxy_w=max(0.,sic(m,n,n_si))
-              endif
-              if (proxy_w.gt.0.) then
-                p_proxy=p_proxy+proxy_w*p_each_cat(m,n,:,n_si)
-                proxy_sum_w=proxy_sum_w+proxy_w
-              endif
+              if (tile_fraction(n_si) <= 0.) cycle
+              p_proxy=p_proxy+tile_fraction(n_si)*p_each_cat(m,n,:,n_si)
             enddo
-            if (proxy_sum_w.gt.0.) then
-              p_proxy=p_proxy/proxy_sum_w
-            else
-              p_proxy=p_each_cat(m,n,:,1)
-            endif
 
             if (blht_max(m,n).gt.0.) then
               ug_z_ref=blht_max(m,n)+ug_ref_offset_m
@@ -1726,18 +1728,16 @@ PROGRAM ABL
             blht_sum_cat = 0
             rif_blht_sum_cat = 0
 
-            area_conc_ow = 1.
+            ! Refresh after any interactive melting changed the areas.
+            call canonical_tile_fractions(sic(m,n,:),do_tiling.ne.0,tile_fraction,fractions_ok)
+            if (.not. fractions_ok) then
+              print *, 'Invalid tile fractions at m,n=',m,n,sic(m,n,:)
+              error stop 'Invalid tile fractions'
+            endif
+            sic(m,n,:)=tile_fraction
             do n_si = 1, ncat
-              if (do_tiling.eq.0) then
-                area_conc = 1.
-              elseif (n_si.eq.ncat) then ! we are on the open water one (n-1 sea ice categories + 1 ocean category
-                area_conc = area_conc_ow
-              else
-                area_conc = sic(m,n,n_si) ! for the sea ice loop, area_conc = sic; for
-                area_conc_ow = area_conc_ow - area_conc
-                ! thin sea ice, sic_thin, for ocean, 1. - sic - sic_thin ... 
-                ! for this last one, assume that all categories are independent! i.e. for nextsim mooring output (not coupled, but used for testing), sit + sit_thin + ocean = 1
-              endif
+              area_conc=tile_fraction(n_si)
+              if (area_conc <= 0.) cycle
               u_sum_cat = u_sum_cat + u_each_cat(m,n,:,n_si)*area_conc
               v_sum_cat = v_sum_cat + v_each_cat(m,n,:,n_si)*area_conc
               ! Use identical tile weights for ERA5 comparison profiles.
@@ -1766,16 +1766,8 @@ PROGRAM ABL
               ! blht_max(m,n) = MAX(blht_max(m,n), blht_each_cat(m,n,n_si))
             enddo
       
-            ! Ignore inactive tiles and BL heights with no valid crossing.
-            blht_raw = -1.
-            if (do_tiling.eq.0) then
-              blht_raw = blht_each_cat(m,n,1)
-            elseif (any(sic(m,n,:).gt.1.e-8 .and. &
-                       blht_each_cat(m,n,:).gt.0.)) then
-              blht_raw = maxval(blht_each_cat(m,n,:), &
-                mask=(sic(m,n,:).gt.1.e-8 .and. &
-                      blht_each_cat(m,n,:).gt.0.))
-            endif
+            ! Use exactly the same areas as the pressure and output means.
+            blht_raw=max_active_bl(tile_fraction,blht_each_cat(m,n,:))
             if (blht_raw.gt.0.) then
               if (blht_max(m,n).gt.0.) then
                 ! Follow increasing BLH immediately; smooth decreases.

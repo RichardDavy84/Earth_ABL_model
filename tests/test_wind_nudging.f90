@@ -1,12 +1,15 @@
 program test_wind_nudging
   use wind_nudging, only: era5_wind_alpha,bl_relative_ugvg, &
-                           smooth_bl_weight,era5_temperature_alpha
+                           smooth_bl_weight,era5_temperature_alpha, &
+                           canonical_tile_fractions,max_active_bl,stress_bl_height
   implicit none
   real :: weak, mid, strong, t_weak, t_strong, t_mid, t_step
   real :: zsample
   real :: z(3), p_pa(3), plev(12), uera(12), vera(12)
   real :: ug, vg, p_ref
   integer :: k, status
+  real :: frac(3), frac1(1), zt_test(5), uw_test(5), vw_test(5)
+  logical :: ok
   weak = 1.0 - exp(-10.0 / (5.0 * 3600.0))
   strong = 1.0 - exp(-10.0 / (1.5 * 3600.0))
   mid = 1.0 - exp(-10.0 * &
@@ -131,7 +134,42 @@ program test_wind_nudging
                         ug,vg,p_ref,status)
   if (status /= 0) error stop 'Valid target needs no 850 fallback'
   call expect(ug,2.)
-  print *, "PASS: ERA5 wind coefficient and BL-relative UG/VG tests"
+  ! Audit 1.2-1.3: the stored OW fraction is intentionally wrong.
+  call canonical_tile_fractions([0.7,0.15,0.],.true.,frac,ok)
+  if (.not.ok) error stop 'Valid ice fractions rejected'
+  call expect(frac(3),0.15)
+  call expect(sum(frac),1.)
+  call expect(max_active_bl(frac,[30.,80.,1020.]),1020.)
+  call canonical_tile_fractions([1.,0.,1.],.true.,frac,ok)
+  if (.not.ok) error stop '100 percent ice rejected'
+  call expect(frac(3),0.)
+  call expect(max_active_bl(frac,[30.,80.,1020.]),30.)
+  call canonical_tile_fractions([0.,0.,0.],.true.,frac,ok)
+  if (.not.ok) error stop '100 percent water rejected'
+  call expect(frac(3),1.)
+  call expect(max_active_bl(frac,[30.,80.,1020.]),1020.)
+  call canonical_tile_fractions([0.25],.false.,frac1,ok)
+  if (.not.ok) error stop 'Single column rejected'
+  call expect(frac1(1),1.)
+  call canonical_tile_fractions([0.8,0.4,0.],.true.,frac,ok)
+  if (ok) error stop 'Invalid sum of ice fractions accepted'
+
+  ! Audit 1.4-1.5: reference stress 1, threshold 0.05.
+  ! Test crossing in the first interval and rotation of stress vector.
+  zt_test=[1.,11.,21.,31.,41.]
+  uw_test=[1.,0.01,0.,0.,0.]
+  vw_test=0.
+  call expect(stress_bl_height(zt_test,uw_test,vw_test), &
+              1.+10.*(1.-0.05)/(1.-0.01))
+  uw_test=[0.,0.1,0.05,0.01,0.]
+  vw_test=[1.,0.,0.,0.,0.]
+  call expect(stress_bl_height(zt_test,uw_test,vw_test),21.)
+  uw_test=1.
+  vw_test=0.
+  call expect(stress_bl_height(zt_test,uw_test,vw_test),-1.)
+  uw_test=0.
+  call expect(stress_bl_height(zt_test,uw_test,vw_test),-1.)
+  print *, "PASS: ERA5 relaxation, proxy, tile fraction and BL height tests"
 contains
   subroutine expect(actual, expected)
     real, intent(in) :: actual, expected

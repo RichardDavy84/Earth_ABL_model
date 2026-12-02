@@ -476,7 +476,8 @@ c-----------------------------------------------------------------------
       IMPLICIT none
       REAL pres,temp,esat
 c
-      esat=6.1378*exp(17.502*(temp-273.16)/(temp-32.19))       ! Buck
+c     pres is in Pa, temp in K; use Buck vapour pressure in Pa.
+      esat=613.78*exp(17.502*(temp-273.16)/(temp-32.19))
       fnqs=.622*esat/(pres-.378*esat)                          ! Garrat
 c      esat=6.1135*exp(22.542*(temp-273.16)/(temp+.32))
 c      fnqs=.407*esat/(pres-.59*esat)

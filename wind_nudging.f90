@@ -5,7 +5,89 @@ module wind_nudging
   private
   public :: era5_wind_alpha, era5_temperature_alpha
   public :: smooth_bl_weight, bl_relative_ugvg
+  public :: canonical_tile_fractions, max_active_bl, stress_bl_height
 contains
+  ! One canonical set of area weights. The last tiled category is
+  ! open water, whose fraction is the residual of the ice fractions.
+  ! Reject non-finite or substantially invalid ICE fractions. Correct
+  ! only round-off-sized excess ice area; do not silently renormalize
+  ! a materially inconsistent set of concentrations.
+  pure subroutine canonical_tile_fractions(sic, tiled, fractions, ok)
+    use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
+    real, intent(in) :: sic(:)
+    logical, intent(in) :: tiled
+    real, intent(out) :: fractions(:)
+    logical, intent(out) :: ok
+    real, parameter :: tol=1.e-6
+    real :: ice_sum
+    integer :: n
+    n=size(sic)
+    fractions=0.
+    ok=.false.
+    if (n < 1 .or. size(fractions) /= n) return
+    if (.not. tiled) then
+      if (n /= 1) return
+      fractions(1)=1.
+      ok=.true.
+      return
+    endif
+    if (n < 2) return
+    if (.not. all(ieee_is_finite(sic(1:n-1)))) return
+    if (any(sic(1:n-1) < -tol) .or. any(sic(1:n-1) > 1.+tol)) return
+    fractions(1:n-1)=max(0.,min(1.,sic(1:n-1)))
+    ice_sum=sum(fractions(1:n-1))
+    if (ice_sum > 1.+tol) return
+    if (ice_sum > 1.) then
+      fractions(1:n-1)=fractions(1:n-1)/ice_sum
+      fractions(n)=0.
+    else
+      fractions(n)=1.-ice_sum
+    endif
+    ok=.true.
+  end subroutine canonical_tile_fractions
+
+  ! Preserve the missing-BLH convention (audit 1.6 is separate).
+  ! Exclude exactly zero-area categories.
+  pure real function max_active_bl(fractions, heights) result(h)
+    use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
+    real, intent(in) :: fractions(:), heights(:)
+    logical :: active(size(fractions))
+    h=-1.
+    if (size(fractions) /= size(heights)) return
+    active=fractions > 0. .and. heights > 0. .and. ieee_is_finite(heights)
+    if (any(active)) h=maxval(heights,mask=active)
+  end function max_active_bl
+
+  ! First downward crossing of 5% of the reference surface stress.
+  ! uw/vw are both kinematic stress components on the same zt grid.
+  ! Start at the first stress sample to resolve the lowest interval.
+  ! Keep -1 for no crossing; audit 1.6 will distinguish failure types.
+  pure real function stress_bl_height(zt,uw,vw) result(h)
+    use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
+    real, intent(in) :: zt(:), uw(:), vw(:)
+    real :: threshold, previous, current
+    integer :: j,n
+    h=-1.
+    n=size(zt)
+    if (n < 3 .or. size(uw) /= n .or. size(vw) /= n) return
+    ! Last flux level is an extrapolated/duplicated boundary.
+    if (.not. all(ieee_is_finite(zt(1:n-1)))) return
+    if (.not. all(ieee_is_finite(uw(1:n-1)))) return
+    if (.not. all(ieee_is_finite(vw(1:n-1)))) return
+    if (any(zt(2:n-1) <= zt(1:n-2))) return
+    previous=hypot(uw(1),vw(1))
+    if (previous <= tiny(previous)) return
+    threshold=0.05*previous
+    do j=2,n-1
+      current=hypot(uw(j),vw(j))
+      if (previous > threshold .and. current <= threshold) then
+        h=zt(j-1)+(zt(j)-zt(j-1))*(previous-threshold)/(previous-current)
+        return
+      endif
+      previous=current
+    enddo
+  end function stress_bl_height
+
   ! Common, continuously differentiable BL-to-free-atmosphere weight.
   ! 0 below the active BL top, 1 above the transition. Derivative
   ! is zero at both ends, avoiding discrete changes between levels.

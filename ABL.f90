@@ -700,8 +700,42 @@ PROGRAM ABL
   else
       call q0%read_input(time0, "ERA")
   endif
+  call u1000_now%read_input(time0, "ERA")
+  call v1000_now%read_input(time0, "ERA")
+  call t1000_now%read_input(time0, "ERA")
+  call u975_now%read_input(time0, "ERA")
+  call v975_now%read_input(time0, "ERA")
+  call t975_now%read_input(time0, "ERA")
+  call u950_now%read_input(time0, "ERA")
+  call v950_now%read_input(time0, "ERA")
+  call t950_now%read_input(time0, "ERA")
+  call u925_now%read_input(time0, "ERA")
+  call v925_now%read_input(time0, "ERA")
+  call t925_now%read_input(time0, "ERA")
+  call u900_now%read_input(time0, "ERA")
+  call v900_now%read_input(time0, "ERA")
+  call t900_now%read_input(time0, "ERA")
+  call u875_now%read_input(time0, "ERA")
+  call v875_now%read_input(time0, "ERA")
+  call t875_now%read_input(time0, "ERA")
   call u850_now%read_input(time0, "ERA")
   call v850_now%read_input(time0, "ERA")
+  call t850_now%read_input(time0, "ERA")
+  call u825_now%read_input(time0, "ERA")
+  call v825_now%read_input(time0, "ERA")
+  call t825_now%read_input(time0, "ERA")
+  call u800_now%read_input(time0, "ERA")
+  call v800_now%read_input(time0, "ERA")
+  call t800_now%read_input(time0, "ERA")
+  call u775_now%read_input(time0, "ERA")
+  call v775_now%read_input(time0, "ERA")
+  call t775_now%read_input(time0, "ERA")
+  call u750_now%read_input(time0, "ERA")
+  call v750_now%read_input(time0, "ERA")
+  call t750_now%read_input(time0, "ERA")
+  call u700_now%read_input(time0, "ERA")
+  call v700_now%read_input(time0, "ERA")
+  call t700_now%read_input(time0, "ERA")
 
   if (print_out.eq.1) then
       print *, "read_inputs before loop begins "
@@ -722,6 +756,19 @@ PROGRAM ABL
     ! Skip the land points
     ! print *, "HCR how is mask here",mask(m,n),m,n    
     if ( mask(m,n) .ne. land_value ) then ! continue
+
+       t_hPa(m,n,1) = t1000_now%get_point(m,n)
+       t_hPa(m,n,2) = t975_now%get_point(m,n)
+       t_hPa(m,n,3) = t950_now%get_point(m,n)
+       t_hPa(m,n,4) = t925_now%get_point(m,n)
+       t_hPa(m,n,5) = t900_now%get_point(m,n)
+       t_hPa(m,n,6) = t875_now%get_point(m,n)
+       t_hPa(m,n,7) = t850_now%get_point(m,n)
+       t_hPa(m,n,8) = t825_now%get_point(m,n)
+       t_hPa(m,n,9) = t800_now%get_point(m,n)
+       t_hPa(m,n,10) = t775_now%get_point(m,n)
+       t_hPa(m,n,11) = t750_now%get_point(m,n)
+       t_hPa(m,n,12) = t700_now%get_point(m,n)
 
        u_hPa(m,n,12) = u700_now%get_point(m,n)
        u_hPa(m,n,11) = u750_now%get_point(m,n)
@@ -1046,7 +1093,7 @@ PROGRAM ABL
             t_each_cat(m,n,1,n_si)=tsoil(m,n,1,n_si)
           endif
           q_each_cat(m,n,1,n_si)=surface_qsat(ps_init,t_each_cat(m,n,1,n_si), &
-                                            sit(m,n,n_si)+snt(m,n,n_si)>0.)
+                                            sit(m,n,n_si)+snt(m,n,n_si))
           call hydrostatic_profile(ps_init,zm,t_each_cat(m,n,:,n_si),q_each_cat(m,n,:,n_si), &
                                    p_each_cat(m,n,:,n_si))
           if (n_si==1) theta(m,n,:)=t_each_cat(m,n,:,1)*(ps_init/p_each_cat(m,n,:,1))**(287./1010.)

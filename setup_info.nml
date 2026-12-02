@@ -51,9 +51,9 @@
   use_d2m = 0,        ! this decides whether to use specific humidity directly from q2m, or to compute from d2m (formula from nextsim). ! Always set to 0 - function not working so now reads q2m after using build_q2m_from_d2m_slp.py
   nudge_q2m = 1,
   nudge_level = 0,
-  nudge_above_bl = 0.8, 
-  nudge_in_bl = 0.2, 
-  nudge_grad = 3,
+  nudge_above_bl = 1.5, ! temperature: 90-min relaxation aloft
+  nudge_in_bl = 5.0,    ! temperature: weak 5-hour BL relaxation
+  nudge_grad = 3,      ! legacy setting, now ignored by cubic blend
   ! Wind is separately constrained above the tallest active BL.
   wind_tau_bl_hours = 5.0,   ! weak U,V relaxation within BL
   wind_transition_m = 200.0, ! smooth cubic layer above BL

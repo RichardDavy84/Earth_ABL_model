@@ -75,7 +75,7 @@ C     3 wqi0, wt0
      3 wqi0, wt0, ug, vg, z0
       use wind_nudging, only: stress_bl_height,smooth_bl_weight,
      1          era5_sample,hydrostatic_profile,bulk_ri_height,
-     2          tke_height
+     2          tke_height,bl_transition_width
       use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
 
       IMPLICIT none
@@ -306,13 +306,8 @@ c==============Hydrostatic pressure and common reference profile
       blht_nudge=blht_max
       if (blht_nudge.lt.0.) blht_nudge=zm(nj)
       h_used=blht_nudge
-      j_bl=1
-      do jj=1,nj
-        if (zm(jj).le.blht_nudge) j_bl=jj
-      enddo
-      j_trans=min(nj,j_bl+3)
-      wind_trans_width=max(wind_transition_m,
-     1                     max(0.,zm(j_trans)-blht_nudge))
+      wind_trans_width=bl_transition_width(zm,blht_nudge,
+     1                                      wind_transition_m)
       width_used=wind_trans_width
       rate_uv=0.
       rate_t=0.

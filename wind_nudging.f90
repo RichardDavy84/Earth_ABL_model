@@ -7,7 +7,26 @@ module wind_nudging
   public :: smooth_bl_weight, bl_relative_ugvg
   public :: canonical_tile_fractions, max_active_bl, stress_bl_height
   public :: era5_sample, hydrostatic_profile, bulk_ri_height, tke_height
+  public :: bl_transition_width
 contains
+  ! Interpolate the three-level span continuously on a stretched grid.
+  pure real function bl_transition_width(z,h,minwidth) result(width)
+    real,intent(in)::z(:),h,minwidth
+    integer::k,n
+    real::f,upper
+    n=size(z)
+    width=minwidth
+    if (n<4 .or. h>=z(n)) return
+    do k=1,n-1
+      if (h<z(k+1)) then
+        f=max(0.,min(1.,(h-z(k))/(z(k+1)-z(k))))
+        upper=(1.-f)*z(min(n,k+3))+f*z(min(n,k+4))
+        width=max(minwidth,upper-h)
+        return
+      endif
+    enddo
+  end function bl_transition_width
+
   ! Safe linear interpolation on descending pressure levels.
   pure real function era5_sample(p_hpa,levels,values,lo,hi) result(v)
     use, intrinsic :: ieee_arithmetic, only: ieee_is_finite

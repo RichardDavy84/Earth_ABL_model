@@ -124,10 +124,10 @@ PROGRAM ABL
   CHARACTER(len=4) :: pressure_year
   CHARACTER(len=3) :: pressure_var
   LOGICAL :: sp_exists
-  REAL :: ps_forcing, ps_init, q_init_rh, fnqs, sampled
+  REAL :: ps_forcing, ps_init, q_init_rh, fnqs, sampled, init_u, init_v, best_dist, surface_qsat
   REAL :: p_initial(nj)
   INTEGER :: k_init
-  EXTERNAL fnqs
+  EXTERNAL fnqs,surface_qsat
   ! REAL :: u850_init_HR, v850_init_HR, t850_init_HR, sdlw_init_HR, sdsw_init_HR
 
   ! u, v and t at the following pressure levels:
@@ -381,6 +381,7 @@ PROGRAM ABL
 
   ALLOCATE(gflux(mgr,ngr,ncat))
   ALLOCATE(lw_net,sw_net,h0,e0,mold=gflux)
+  gflux=-9999.; lw_net=-9999.; sw_net=-9999.; h0=-9999.; e0=-9999.
 
   ALLOCATE(sic_before(ncat),tile_fraction(ncat))
 
@@ -969,6 +970,23 @@ PROGRAM ABL
       call canonical_tile_fractions(sic(m,n,:),do_tiling.ne.0,tile_fraction,fractions_ok)
       if (.not. fractions_ok) error stop 'Invalid initial tile fractions'
       sic(m,n,:)=tile_fraction
+      ice_snow_thick(m,n,:)=sit(m,n,:)+snt(m,n,:)
+      ps_init=p0%get_point(m,n)
+      if (.not.ieee_is_finite(ps_init) .or. ps_init<50000. .or. ps_init>110000.) &
+        error stop 'Invalid initial surface pressure'
+      if (.not.ieee_is_finite(t0%get_point(m,n)) .or. t0%get_point(m,n)<150. .or. &
+          t0%get_point(m,n)>350.) error stop 'Invalid initial air temperature'
+      best_dist=huge(1.)
+      init_u=0.; init_v=0.
+      do k_init=1,size(era5_plev)
+        if (.not.ieee_is_finite(u_hPa(m,n,k_init)) .or. .not.ieee_is_finite(v_hPa(m,n,k_init))) cycle
+        if (abs(u_hPa(m,n,k_init))>200. .or. abs(v_hPa(m,n,k_init))>200.) cycle
+        if (abs(era5_plev(k_init)-850.)<best_dist) then
+          best_dist=abs(era5_plev(k_init)-850.)
+          init_u=u_hPa(m,n,k_init); init_v=v_hPa(m,n,k_init)
+        endif
+      enddo
+      if (best_dist==huge(1.)) error stop 'No valid initial ERA5 wind pair'
 
       do n_si = 1,ncat
           if (print_out.eq.1) then
@@ -980,9 +998,11 @@ PROGRAM ABL
           else
               q0_val = q0%get_point(m,n)
           endif
+          if (.not.ieee_is_finite(q0_val) .or. q0_val<0. .or. q0_val>=0.05) &
+            q0_val=0.7*fnqs(ps_init,t0%get_point(m,n))
           call Initialize_NeXtSIM_ABL( &
 !            albedo(m,n,n_si),                                                    & ! Internal or from coupler?
-            u850_now%get_point(m,n), v850_now%get_point(m,n),               & ! From file
+            init_u, init_v,                                                     & ! Valid ERA5 wind seed
 !            slon,                                                           & ! See above
 !            semis(m,n,1),                                                     & ! Internal or from coupler?
             rlat(m,n),                                                      &
@@ -1025,6 +1045,8 @@ PROGRAM ABL
           else
             t_each_cat(m,n,1,n_si)=tsoil(m,n,1,n_si)
           endif
+          q_each_cat(m,n,1,n_si)=surface_qsat(ps_init,t_each_cat(m,n,1,n_si), &
+                                            sit(m,n,n_si)+snt(m,n,n_si)>0.)
           call hydrostatic_profile(ps_init,zm,t_each_cat(m,n,:,n_si),q_each_cat(m,n,:,n_si), &
                                    p_each_cat(m,n,:,n_si))
           if (n_si==1) theta(m,n,:)=t_each_cat(m,n,:,1)*(ps_init/p_each_cat(m,n,:,1))**(287./1010.)
@@ -1049,32 +1071,32 @@ PROGRAM ABL
   call srfv_all%init('SRFV-ALL.nc', mgr, ngr, mask, rlon, rlat)
   call srfv_all%add_var("dummy")
   call srfv_all%add_var("E0",long_name="Turbulent kinetic energy at first stress level",units="m2 s-2")
-  call srfv_all%add_var("u*")
-  call srfv_all%add_var("uw")
-  call srfv_all%add_var("vw")
-  call srfv_all%add_var("wt")
-  call srfv_all%add_var("km")
-  call srfv_all%add_var("kh")
+  call srfv_all%add_var("u*",units="m s-1")
+  call srfv_all%add_var("uw",units="m2 s-2")
+  call srfv_all%add_var("vw",units="m2 s-2")
+  call srfv_all%add_var("wt",units="K m s-1")
+  call srfv_all%add_var("km",units="m2 s-1")
+  call srfv_all%add_var("kh",units="m2 s-1")
 ! call srfv_all%add_var("1/LO")
-  call srfv_all%add_var("T0")
-  call srfv_all%add_var("blht")
+  call srfv_all%add_var("T0",units="K")
+  call srfv_all%add_var("blht",units="m")
   call srfv_all%add_var("blht_nudge",long_name="BL threshold actually used in current solve",units="m")
   call srfv_all%add_var("blht_next",long_name="Filtered BL threshold for next solve",units="m")
   call srfv_all%add_var("transition_width",units="m")
   call srfv_all%add_var("blht_tke",long_name="Area mean TKE-based BL depth",units="m")
-  call srfv_all%add_var("ug_proxy")
-  call srfv_all%add_var("vg_proxy")
-  call srfv_all%add_var("ug_ref_z")
-  call srfv_all%add_var("ug_ref_p_hpa")
+  call srfv_all%add_var("ug_proxy",units="m s-1")
+  call srfv_all%add_var("vg_proxy",units="m s-1")
+  call srfv_all%add_var("ug_ref_z",units="m")
+  call srfv_all%add_var("ug_ref_p_hpa",units="hPa")
   call srfv_all%add_var("ug_proxy_status")
-  call srfv_all%add_var("blht_col1")
+  call srfv_all%add_var("blht_col1",units="m")
   if (ncat.gt.1) then
-      call srfv_all%add_var("blht_col2")
+      call srfv_all%add_var("blht_col2",units="m")
       if (ncat.gt.2) then
-          call srfv_all%add_var("blht_col3")
+          call srfv_all%add_var("blht_col3",units="m")
       endif
   endif
-  call srfv_all%add_var("rif_blht")
+  call srfv_all%add_var("rif_blht",units="m")
 !  print *, "Initialised srfv "
 
   call Turb%init('Turb.nc', mgr, ngr, mask, rlon, rlat, zt=zt)
@@ -1110,13 +1132,13 @@ PROGRAM ABL
 
   call Met%init('Met.nc', mgr, ngr, mask, rlon, rlat, zm=zm)
   call Met%add_var("dummy", "zm")
-  call Met%add_var("u", "zm")
-  call Met%add_var("v", "zm")
-  call Met%add_var("t", "zm")
-  call Met%add_var("p", "zm")
-  call Met%add_var("q", "zm")
-  call Met%add_var("qi", "zm")
-  call Met%add_var("u_from_ERA", "zm")
+  call Met%add_var("u", "zm",units="m s-1")
+  call Met%add_var("v", "zm",units="m s-1")
+  call Met%add_var("t", "zm",units="K")
+  call Met%add_var("p", "zm",units="Pa")
+  call Met%add_var("q", "zm",units="kg kg-1")
+  call Met%add_var("qi", "zm",units="kg kg-1")
+  call Met%add_var("u_from_ERA", "zm",units="m s-1",missing_value=-9999.)
   call Met%add_var("v_from_ERA", "zm",units="m s-1",missing_value=-9999.)
   call Met%add_var("t_from_ERA","zm",units="K",missing_value=-9999.)
   call Met%add_var("lambda_uv","zm",units="s-1",long_name="Implicit U/V relaxation rate")
@@ -1128,32 +1150,32 @@ PROGRAM ABL
   ! Whether ncat > 1 or not, we create this. This is so that if ncat = 1, we can check Met_SI1 = Met (validation)
   call Met_SI1%init('Met_SI1.nc', mgr, ngr, mask, rlon, rlat, zm=zm)
   call Met_SI1%add_var("dummy", "zm")
-  call Met_SI1%add_var("u", "zm")
-  call Met_SI1%add_var("v", "zm")
-  call Met_SI1%add_var("t", "zm")
-  call Met_SI1%add_var("p", "zm")
-  call Met_SI1%add_var("q", "zm")
-  call Met_SI1%add_var("qi", "zm")
+  call Met_SI1%add_var("u", "zm",units="m s-1")
+  call Met_SI1%add_var("v", "zm",units="m s-1")
+  call Met_SI1%add_var("t", "zm",units="K")
+  call Met_SI1%add_var("p", "zm",units="Pa")
+  call Met_SI1%add_var("q", "zm",units="kg kg-1")
+  call Met_SI1%add_var("qi", "zm",units="kg kg-1")
 
   if (ncat.gt.1) then
       call Met_SI2%init('Met_SI2.nc', mgr, ngr, mask, rlon, rlat, zm=zm)
       call Met_SI2%add_var("dummy", "zm")
-      call Met_SI2%add_var("u", "zm")
-      call Met_SI2%add_var("v", "zm")
-      call Met_SI2%add_var("t", "zm")
-      call Met_SI2%add_var("p", "zm")
-      call Met_SI2%add_var("q", "zm")
-      call Met_SI2%add_var("qi", "zm")
+      call Met_SI2%add_var("u", "zm",units="m s-1")
+      call Met_SI2%add_var("v", "zm",units="m s-1")
+      call Met_SI2%add_var("t", "zm",units="K")
+      call Met_SI2%add_var("p", "zm",units="Pa")
+      call Met_SI2%add_var("q", "zm",units="kg kg-1")
+      call Met_SI2%add_var("qi", "zm",units="kg kg-1")
     
       if (ncat.gt.2) then
           call Met_SI3%init('Met_SI3.nc', mgr, ngr, mask, rlon, rlat, zm=zm)
           call Met_SI3%add_var("dummy", "zm")
-          call Met_SI3%add_var("u", "zm")
-          call Met_SI3%add_var("v", "zm")
-          call Met_SI3%add_var("t", "zm")
-          call Met_SI3%add_var("p", "zm")
-          call Met_SI3%add_var("q", "zm")
-          call Met_SI3%add_var("qi", "zm")
+          call Met_SI3%add_var("u", "zm",units="m s-1")
+          call Met_SI3%add_var("v", "zm",units="m s-1")
+          call Met_SI3%add_var("t", "zm",units="K")
+          call Met_SI3%add_var("p", "zm",units="Pa")
+          call Met_SI3%add_var("q", "zm",units="kg kg-1")
+          call Met_SI3%add_var("qi", "zm",units="kg kg-1")
       endif
   endif
 
@@ -1466,6 +1488,8 @@ PROGRAM ABL
               error stop 'Invalid ERA5 surface pressure'
             sdlw = hourint(tint, sdlw_now%get_point(m,n), sdlw_next%get_point(m,n))
             sdsw = hourint(tint, sdsw_now%get_point(m,n), sdsw_next%get_point(m,n))
+            if (.not.ieee_is_finite(sdlw) .or. .not.ieee_is_finite(sdsw) .or. &
+                sdlw<0. .or. sdsw<0.) error stop 'Invalid ERA5 downward radiation'
             if (use_d2m.eq.1) then
               call SpecHum_from_d2m(d2m_now%get_point(m,n), ps_forcing, q1)
               call SpecHum_from_d2m(d2m_next%get_point(m,n), ps_forcing, q2)
@@ -1537,6 +1561,8 @@ PROGRAM ABL
                 tld_each_cat(m,n,:,:),blht_each_cat(m,n,:),rif_blht_each_cat(m,n,:),gflux(m,n,:),      &
                 h0(m,n,:),e0(m,n,:),zsoil(m,n,:,:),dedzs(m,n,:,:),dzeta(m,n,:), &
                 ct_ice(m,n,:),sit(m,n,:),snt(m,n,:),sst(m,n))
+            ice_snow_thick(m,n,:)=sit(m,n,:)+snt(m,n,:)
+            if (any(sic_before<=0. .and. tile_fraction>0.)) blht_max(m,n)=zm(nj)
 
             if (loaded_already.eq.0) then
                 t_hPa(m,n,12) = hourint(tint, t700_now%get_point(m,n), t700_next%get_point(m,n))
@@ -1785,7 +1811,7 @@ PROGRAM ABL
                 ! If a SOILTDM ice category melts completely, transfer its
                 ! area fraction to the open-water category (ncat). Partial melt
                 ! changes thickness only; concentration remains unchanged.
-                if (abs(do_si_coupling) == 1 .and. n_si < ncat) then
+                if (do_si_coupling == 1 .and. n_si < ncat) then
                     if (ice_snow_thick(m,n,n_si) <= 1.e-8) then
                         sic(m,n,ncat) = min(1., sic(m,n,ncat) + sic(m,n,n_si))
                         sic(m,n,n_si) = 0.

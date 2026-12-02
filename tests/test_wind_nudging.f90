@@ -1,7 +1,8 @@
 program test_wind_nudging
   use wind_nudging, only: era5_wind_alpha,bl_relative_ugvg, &
                            smooth_bl_weight,era5_temperature_alpha, &
-                           canonical_tile_fractions,max_active_bl,stress_bl_height
+                           canonical_tile_fractions,max_active_bl,stress_bl_height, &
+                           bl_transition_width,era5_sample,hydrostatic_profile
   implicit none
   real :: weak, mid, strong, t_weak, t_strong, t_mid, t_step
   real :: zsample
@@ -169,7 +170,13 @@ program test_wind_nudging
   call expect(stress_bl_height(zt_test,uw_test,vw_test),41.)
   uw_test=0.
   call expect(stress_bl_height(zt_test,uw_test,vw_test),0.)
-  print *, "PASS: ERA5 relaxation, proxy, tile fraction and BL height tests"
+  call expect(bl_transition_width([0.,100.,300.,600.,1000.],100.,200.),900.)
+  call expect(bl_transition_width([0.,100.,300.,600.,1000.],50.,200.),750.)
+  call expect(era5_sample(980.,[1000.,975.],[0.,2.5],-100.,100.),2.)
+  call expect(era5_sample(980.,[1000.,975.],[0.,-9999.],-100.,100.),-9999.)
+  call hydrostatic_profile(100000.,[0.,100.,200.],[270.,270.,270.],[0.,0.,0.],p_pa)
+  if (abs(p_pa(3)-100000.*exp(-9.81*200./(287.*270.)))>2.) error stop "Hydrostatic profile"
+  print *, "PASS: ERA5 relaxation, proxy, tile fraction, BL height and interpolation tests"
 contains
   subroutine expect(actual, expected)
     real, intent(in) :: actual, expected

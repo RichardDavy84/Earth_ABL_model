@@ -22,20 +22,22 @@ top are followed immediately; downward changes are smoothed with a
 the nudging transition. The model still integrates zero-area tiles but
 excludes their diagnostics from the shared BL maximum.
 
-Within this shared BL top, the **U and V components** are independently,
-weakly nudged to ERA5 with a configurable e-folding time, default 5 hours.
-Above the BL top a cubic smoothstep transition changes the per-step wind
-adjustment factor continuously from the weak-ABL value to 1 (exact ERA5
-matching). Transition width is at least 200 m **and** spans at least
-three model levels above the BL top wherever there are enough levels.
-These are height-based, not discrete nudging-index jumps.
+**U, V and temperature use identical relaxation timescales and the same
+cubic smoothstep transition:** the default e-folding time is 5 hours
+inside the highest active BL, decreases smoothly through the transition,
+and reaches 90 minutes in the free atmosphere. The scheme blends
+*relaxation rates* (inverse timescales); it does not switch suddenly
+between discrete model levels. The transition spans at least 200 m and,
+where grid resolution allows, at least three vertical model intervals.
+The exact exponential relaxation coefficient is calculated separately
+for each vertical level and applied to U, V and temperature.
 
-At heights where ERA5 pressure-level forcing is available (700--1000 hPa),
-the winds above the transition are set to the interpolated ERA5 U/V profile
-on *every timestep*, after the dynamical solver. The solver's **top wind
-boundary** is also changed to an ERA5 Dirichlet condition, but only
-when the model top is above the transition and has valid ERA5 coverage.
-Otherwise its original zero-shear top condition is retained.
+Where ERA5 pressure-level forcing is available (700--1000 hPa), U, V and
+T are relaxed with a **finite** 90-minute timescale above the transition,
+not overwritten with ERA5 every timestep. The solver's **uppermost U/V
+boundary** remains a separate ERA5 Dirichlet condition only when the
+model top is above the transition and has ERA5 coverage. Otherwise its
+original zero-shear top boundary remains.
 
 Below 1000 hPa coverage the closest 1000 hPa ERA5 wind is used only
 for weak nudging, **never** exact wind prescription. Above the 700 hPa
@@ -43,15 +45,19 @@ forcing range winds are not nudged at all. The surface boundary (model
 level 1) is not nudged. Thus exact matching outside the supplied ERA5
 pressure range is **not** claimed.
 
-Temperature continues to use the **existing** `nudge_above_bl`,
-`nudge_in_bl` and `nudge_grad` settings and is no longer tied to
-the new wind blending coefficients. Pressure interpolation for the ERA5
-reference is moved after hydrostatic p(z) recomputation.
+`nudge_in_bl` and `nudge_above_bl` now control the **same** relaxation
+strengths for U, V and temperature (hours, not inverse hours).
+`nudge_grad` is retained as a legacy namelist setting but no longer
+controls the transition, which is height-based. On covered pressure
+levels, wind and temperature coefficients are identical. Below 1000 hPa,
+U/V retain the prior weak-nudging extrapolation toward 1000 hPa winds,
+whereas temperature is not nudged; neither is nudged above 700 hPa.
+Pressure interpolation uses the updated hydrostatic p(z).
 
 ## Code
 
-- `wind_nudging.f90`: pure, separately testable per-level wind
-  blending function; same factor for U and V.
+- `wind_nudging.f90`: pure, testable cubic smoothstep and common finite
+  relaxation-rate kernel for U, V and temperature.
 - `Command_module_for_NeXtSIM.for_20261001`: updated interpolation
   sequence; separate post-solver wind correction; top-boundary flag;
   use the shared Hmax+200 m ERA5 geostrophic-wind **proxy**
@@ -64,8 +70,9 @@ reference is moved after hydrostatic p(z) recomputation.
   shared `physics_vars`. This serializes the expensive part of the model.
 - `Makefile_olivia_gfortran`: wind_nudging module compiled before
   the integration routine; original `Makefile` symlink is preserved.
-- `setup_info.nml`: optional `wind_tau_bl_hours=5.0` and
-  `wind_transition_m=200.0` settings.
+- `setup_info.nml`: shared `nudge_in_bl=5.0` and
+  `nudge_above_bl=1.5` hours, plus `wind_transition_m=200.0`.
+  The obsolete `wind_tau_bl_hours` setting has been removed.
 - `tests/test_wind_nudging.f90`: small regression test for blending
   inside, across, and above the BL, and outside ERA5 coverage.
 
@@ -97,9 +104,11 @@ forcing (`repeat_forcing=-1`), and `nudge_level=0`.
 3. Plot `blht_nudge` from `SRFV-ALL.nc`, and the height where
    the transition ends. The diagnosed BL height is from the previous
    timestep, updated at the end of the current one.
-4. Above that transition **and inside 700--1000 hPa**, U and V should
-   match their interpolated ERA5 target to floating-point roundoff.
-   Failure indicates a mask, target, solver, or output issue.
+4. Above the transition, **U, V and T share a 90-minute relaxation**
+   on ERA5-covered levels; they are not constrained to match ERA5 to
+   roundoff. Quantify each component's departure and recovery time.
+   Where the separate solver-top Dirichlet wind boundary is active,
+   the uppermost U/V model level should still match ERA5.
 5. Below the BL top, compare wind turning, vertical shear, friction
    velocity and surface stress, not just ERA5 mismatch. The ABL is
    supposed to respond independently to its surface.
@@ -113,14 +122,15 @@ forcing (`repeat_forcing=-1`), and `nudge_level=0`.
   for geostrophic wind (850 hPa on startup or when necessary).
   Computing pressure-gradient forcing from geopotential remains
   separate future work.
-- An invalid BL diagnosis suppresses exact forcing until the
-  model produces a valid BL top; inspect early-time output.
-- At a high BL top or a shallow model domain, there may be no levels
-  above the transition, so the exact matching region does not exist.
+- An invalid BL diagnosis places the transition above the model top,
+  leaving the available levels at the weak in-BL relaxation rate.
+- If the highest BL reaches the model top, no free-atmospheric
+  90-minute relaxation region exists inside the model domain.
 - There is no ERA5 reference above 700 hPa; extrapolation is avoided.
-- Strictly prescribed wind at each step acts as an external momentum
-  source. This is by design, and can affect stress and TKE through
-  the next timestep.
+- Nudging introduces an external momentum and heat tendency; its
+  magnitude should be monitored to assess the physical influence.
+  The conditional model-top U/V Dirichlet condition remains distinct
+  from the finite relaxation applied below it.
 - OpenMP serialization is a temporary correctness safeguard;
   shared module state needs a future per-column refactor for efficient
   multi-threaded production.

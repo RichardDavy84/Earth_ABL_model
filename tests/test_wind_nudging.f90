@@ -2,19 +2,31 @@ program test_wind_nudging
   use wind_nudging, only: era5_wind_alpha,bl_relative_ugvg, &
                            smooth_bl_weight,era5_temperature_alpha
   implicit none
-  real :: weak, mid, t_weak, t_strong, t_mid, t_step
+  real :: weak, mid, strong, t_weak, t_strong, t_mid, t_step
+  real :: zsample
   real :: z(3), p_pa(3), plev(12), uera(12), vera(12)
   real :: ug, vg, p_ref
   integer :: k, status
   weak = 1.0 - exp(-10.0 / (5.0 * 3600.0))
-  call expect(era5_wind_alpha(100.,250.,200.,10.,18000.,975.), weak)
-  call expect(era5_wind_alpha(450.,250.,200.,10.,18000.,975.), 1.)
-  mid = era5_wind_alpha(350.,250.,200.,10.,18000.,975.)
-  call expect(mid, 0.5*(1.0+weak))
-  call expect(era5_wind_alpha(450.,250.,200.,10.,18000.,1010.), weak)
-  call expect(era5_wind_alpha(450.,250.,200.,10.,18000.,690.), 0.)
-  ! A failed BL diagnosis should keep the entire model weakly nudged.
-  call expect(era5_wind_alpha(1000.,2000.,200.,10.,18000.,850.), weak)
+  strong = 1.0 - exp(-10.0 / (1.5 * 3600.0))
+  mid = 1.0 - exp(-10.0 * &
+      (0.5 / (5.0 * 3600.0) + 0.5 / (1.5 * 3600.0)))
+  call expect(era5_wind_alpha(100.,250.,200.,10., &
+              18000.,5400.,975.), weak)
+  call expect(era5_wind_alpha(450.,250.,200.,10., &
+              18000.,5400.,975.), strong)
+  call expect(era5_wind_alpha(350.,250.,200.,10., &
+              18000.,5400.,975.), mid)
+  ! Preserve weak-only extrapolation near ground for U and V.
+  call expect(era5_wind_alpha(450.,250.,200.,10., &
+              18000.,5400.,1010.), weak)
+  call expect(era5_wind_alpha(450.,250.,200.,10., &
+              18000.,5400.,690.), 0.)
+  call expect(era5_wind_alpha(1000.,2000.,200.,10., &
+              18000.,5400.,850.), weak)
+  if (.not. (weak < mid .and. mid < strong)) &
+    error stop 'Wind relaxation not increasing smoothly'
+
   ! U, V and temperature use the EXACT SAME polynomial height weight.
   call expect(smooth_bl_weight(200.,250.,200.),0.)
   call expect(smooth_bl_weight(250.,250.,200.),0.)
@@ -51,9 +63,17 @@ program test_wind_nudging
             5.*3600.,1.5*3600.,975.))
   if (.not.(t_weak < t_mid .and. t_mid < t_strong)) &
       error stop 'Temperature transition not monotonic'
-  ! Wind mid-transition retains the same smoothstep=0.5.
-  call expect(era5_wind_alpha(350.,250.,200.,10.,18000.,975.), &
-              0.5*(1.+weak))
+  ! Equal time scales imply exactly equal U, V, and T alpha at
+  ! every ERA5-covered model level, including the transition.
+  do k=0,40
+    zsample=200.+10.*real(k)
+    call expect(era5_wind_alpha(zsample,250.,200.,10., &
+                18000.,5400.,975.), &
+                era5_temperature_alpha(zsample,250.,200.,10., &
+                18000.,5400.,975.))
+  enddo
+  call expect(era5_wind_alpha(350.,250.,200.,10., &
+              18000.,5400.,975.),t_mid)
 
   ! Synthetic pressure profile and winds: U=(1000-p)/10.
   z=[0.,500.,1000.]

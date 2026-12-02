@@ -3,10 +3,12 @@
 **Branch:** `experiment/bl-relative-ug-vg-20261201`
 
 This branch starts from `experiment/era5-wind-bl-transition-20261125`.
-It changes **only the geostrophic-wind proxy and related diagnostics**;
-the existing post-solver wind scheme remains: weak U/V relaxation inside
-the highest active BL, a smooth transition above it, and exact ERA5 winds
-above that transition where ERA5 pressure-level coverage permits.
+It combines the BL-relative geostrophic-wind proxy with **one common
+height-based polynomial relaxation** for U, V and temperature.
+All three use 5-hour nudging inside the highest active BL, a smooth
+transition, and 90-minute nudging above it where ERA5 forcing exists.
+The top wind boundary remains separately prescribed from ERA5 where
+applicable.
 
 ## Motivation and method
 
@@ -30,8 +32,8 @@ for each geographic grid cell and each timestep:
    the pressure-gradient proxy terms are `-f*vg` and `+f*ug`.
 
 We do **not** remove the large-scale pressure-gradient proxy or Coriolis
-terms. Nor do we change ERA5 wind nudging or the upper boundary
-condition in this version.
+terms. U, V and T now share the same finite relaxation timescales and
+transition height, while retaining the earlier model-top U/V boundary.
 
 **Initial-step/invalid-BL fallback:** when Hmax is not yet diagnosed,
 or the requested reference height exceeds the model vertical grid,
@@ -65,7 +67,8 @@ Ensure `setup_info.nml` contains:
 &forcing_info
   repeat_forcing = -1,
   nudge_level = 0,
-  wind_tau_bl_hours = 5.0,
+  nudge_in_bl = 5.0,          ! U, V, T: 5-hour in-BL relaxation
+  nudge_above_bl = 1.5,      ! U, V, T: 90-minute aloft relaxation
   wind_transition_m = 200.0,
   ug_ref_offset_m = 200.0,
   ! retain the other forcing entries already used for Experiment 1
@@ -77,9 +80,12 @@ existing `&forcing_info` namelist. `repeat_forcing=-1` fixes the
 ERA5 input fields at their initial timestep, but **UG/VG will still
 change** if Hmax changes, since `z_ref` follows the moving BL top.
 
-The existing model wind correction stays exact above the transition.
-A later separate test can switch that to finite-time relaxation, but
-we should not change two algorithms at once.
+U and V **no longer snap exactly to ERA5 at every level above the
+transition**: like T, they relax toward ERA5 with a finite 90-minute
+timescale. The model-top U/V boundary remains exactly prescribed
+when that boundary is inside ERA5 coverage and above the transition.
+As a controlled comparison, retain identical forcing fields and
+physics parameters when testing against the preceding branch.
 
 ## New diagnostic fields
 
@@ -107,8 +113,11 @@ avoid abrupt decreases. Plot this alongside `ug_ref_z`,
    diagnosis switches to status 0 and a pressure consistent with
    Hmax+200 m.
 4. Compare `Met.nc` U and V profiles against `u_from_ERA` and
-   `v_from_ERA`. Check both components still match ERA5 above the
-   height transition where pressure-level coverage is valid.
+   `v_from_ERA`, and temperature against its ERA5 reference.
+   The three variables now have the **same finite** relaxation
+   timescale above the transition; assess residual errors rather
+   than expecting exact agreement everywhere. The solver-top U/V
+   boundary is still prescribed separately when valid.
 5. Plot wind turning, 10–200 m shear, friction velocity and surface
    stress. Compare against the 850 hPa baseline using the **same**
    fixed-forcing inputs, timestep, surface categories and run length.

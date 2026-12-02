@@ -34,7 +34,7 @@ c     1    sic, sit, snt, sst, !HCRadd
      1    dedzs,tsoil,zsoil,dzeta,ct_ice,
      1    do_si_coupling, nudge_level, 
      1    nudge_above_bl,nudge_in_bl,nudge_grad,
-     1    wind_tau_bl_hours,wind_transition_m,
+     1    wind_transition_m,
      1    gflux, lw_net, sw_net, h0, e0, u_Pa_to_z, v_Pa_to_z)
 
 c      SUBROUTINE Integrate_NeXtSIM_ABL(albedo,t700,u700,v700,t750,u750,
@@ -131,7 +131,7 @@ c      REAL*8 u_in,v_in
 C      INTEGER Locations(nplev)
       REAL zm_at_p(nplev)
       REAL height_hPa,nudge_above_bl,nudge_in_bl
-      REAL wind_tau_bl_hours,wind_transition_m,wind_alpha
+      REAL wind_transition_m,wind_alpha
       REAL wind_trans_width
 c     nudge_grad retained for backwards-compatible namelist/ABI.
       INTEGER nudge_grad
@@ -618,14 +618,16 @@ c     independently configured in-BL and above-BL time scales.
       do jj=min_Loc,max_Loc
          t(jj)=t(jj)+nudge_fac(jj)*(t_Pa_to_z(jj)-t(jj))
       enddo
-c     Wind: weak within the highest active BL, smooth cubic
-c     transition above it, and exact ERA5 matching higher up.
+c     Wind: same relaxation times as temperature. Use the same
+c     cubic height transition, weak in BL and stronger aloft.
+c     Exact U/V at the solver top remain a boundary condition.
 c     The prescribed surface momentum boundary jj=1 is unchanged.
       if (nudge_level.eq.0) then
          do jj=2,nj
             wind_alpha=era5_wind_alpha(zm(jj),blht_nudge,
      1        wind_trans_width,real(ds),
-     2        wind_tau_bl_hours*3600.,p(jj)/100.)
+     2        nudge_in_bl*3600.,nudge_above_bl*3600.,
+     3        p(jj)/100.)
             u(jj)=u(jj)+wind_alpha*(u_Pa_to_z(jj)-u(jj))
             v(jj)=v(jj)+wind_alpha*(v_Pa_to_z(jj)-v(jj))
          enddo

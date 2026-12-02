@@ -71,7 +71,8 @@ C     3 wqi0, wt0
      1 betam, betah, gammam, gammah,alpha, betag, ds, fc, grav,
      2 rl0, vk, zero, qistar, qstar, tstar, uw0, vw0, wq0,
      3 wqi0, wt0, ug, vg, z0
-      use wind_nudging, only: era5_wind_alpha
+      use wind_nudging, only: era5_wind_alpha,
+     1                        era5_temperature_alpha
 
       IMPLICIT none
       INTEGER nj,nv,nw,ir, ni
@@ -124,17 +125,16 @@ c      REAL*8 u_in,v_in
       INTEGER nplev
       INTEGER np,min_Loc,max_Loc,wind_fix_top,j_bl,j_trans
       REAL min_zm,max_zm
-      INTEGER jj_justbelow
       PARAMETER(nplev=12)
       REAL t_hPa(nplev),u_hPa(nplev),v_hPa(nplev),hPa(nplev)
       REAL t_Pa_to_z(nj),u_Pa_to_z(nj),v_Pa_to_z(nj), nudge_fac(nj)
 C      INTEGER Locations(nplev)
       REAL zm_at_p(nplev)
-      REAL height_hPa,nudge_above_bl,nudge_in_bl,ndiff
+      REAL height_hPa,nudge_above_bl,nudge_in_bl
       REAL wind_tau_bl_hours,wind_transition_m,wind_alpha
       REAL wind_trans_width
-      INTEGER nudge_grad,ind_nudge_scale,points_above_bl,points_below_bl
-      REAL nudge_scale(nudge_grad)
+c     nudge_grad retained for backwards-compatible namelist/ABI.
+      INTEGER nudge_grad
 c      REAL zfrc_top,zfrc_bot,zfrc,rif_frac
       REAL zfrc_top,zfrc,rif_frac
       INTEGER hloc
@@ -404,37 +404,9 @@ c     minLoc and maxLoc accordingly
       else
           blht_nudge = blht_max
       endif
-      jj_justbelow = min_Loc
-      do jj=min_Loc,max_Loc
-          if(zm(jj)<blht_nudge) then ! boundary layer (hardcoded for now!)
-              jj_justbelow = MAX(jj,jj_justbelow)        
-          endif
-      enddo
-      points_below_bl = floor(nudge_grad/2.)
-      if (floor(nudge_grad/2.).eq.(nudge_grad/2.)) then
-         points_above_bl = points_below_bl - 1
-      else
-         points_above_bl = points_below_bl
-      endif
-c     Our nudging relaxation times are entered in hours. Do 1/input for per hour
-      nudge_scale(1)=1./nudge_in_bl
-      nudge_scale(nudge_grad)=1./nudge_above_bl
-      ndiff=1./nudge_above_bl-1./nudge_in_bl
-      do ndg=2,nudge_grad-1
-          nudge_scale(ndg)=1./nudge_in_bl + (ndg-1)*ndiff/(nudge_grad-1)
-      enddo
-         
-      do jj=min_Loc,max_Loc
-         if (jj.le.(jj_justbelow-points_below_bl)) then
-            nudge_fac(jj)=nudge_scale(1)*ds/3600
-         elseif (jj.ge.(jj_justbelow+points_above_bl)) then
-            nudge_fac(jj)=nudge_scale(nudge_grad)*ds/3600
-         else
-            ind_nudge_scale= jj - (jj_justbelow - points_below_bl)+1
-            nudge_fac(jj)=nudge_scale(ind_nudge_scale)*ds/3600
-         endif
-      enddo
-
+c     Temperature and U/V now use the SAME height-based smoothstep.
+c     The temperature relaxation coefficient is evaluated below,
+c     after determining the shared 200m / three-level width.
 CC MOVED TO END OF FUNCTION, 20261002      
 CC         t(jj) = t(jj) +nudge_fac*(t_Pa_to_z(jj)-t(jj)) ! Nudge towards ERA5 temperature data
 CC         u(jj) = u(jj) +nudge_fac*(u_Pa_to_z(jj)-u(jj)) ! Nudge towards ERA5 U_850 data
@@ -458,6 +430,17 @@ c     This limits step-like forcing on a stretched vertical grid.
       j_trans=min(nj,j_bl+3)
       wind_trans_width=max(wind_transition_m,
      1                     max(0.,zm(j_trans)-blht_nudge))
+c     Apply one cubic height-based transition to temperature and
+c     both wind components. Temperature rates vary smoothly between
+c     weak in-BL and stronger free-atmospheric relaxation. U and V
+c     continue to use the same wind alpha defined separately below.
+      nudge_fac(:)=0.
+      do jj=min_Loc,max_Loc
+         nudge_fac(jj)=era5_temperature_alpha(zm(jj),
+     1          blht_nudge,wind_trans_width,real(ds),
+     2          nudge_in_bl*3600.,nudge_above_bl*3600.,
+     3          p(jj)/100.)
+      enddo
 c     Dirichlet U,V at the top only if the top is inside ERA5's
 c     supplied 1000-700 hPa range and above the transition.
       wind_fix_top=0
@@ -629,8 +612,9 @@ c              print *, "Tsurf af ",Tsurf_tmp
           endif
         endif
 
-CCCC MOVED FROM ABOVE, 20261002 HCR
-c     Preserve temperature nudging independently of the wind scheme.
+CCCC POST-SOLVER ERA5 CORRECTION
+c     Temperature uses the same cubic transition as wind, but with
+c     independently configured in-BL and above-BL time scales.
       do jj=min_Loc,max_Loc
          t(jj)=t(jj)+nudge_fac(jj)*(t_Pa_to_z(jj)-t(jj))
       enddo

@@ -3,11 +3,47 @@
 module wind_nudging
   implicit none
   private
-  public :: era5_wind_alpha, bl_relative_ugvg
+  public :: era5_wind_alpha, era5_temperature_alpha
+  public :: smooth_bl_weight, bl_relative_ugvg
 contains
+  ! Common, continuously differentiable BL-to-free-atmosphere weight.
+  ! 0 below the active BL top, 1 above the transition. Derivative
+  ! is zero at both ends, avoiding discrete changes between levels.
+  pure real function smooth_bl_weight(z, h_bl, width) result(w)
+    real, intent(in) :: z, h_bl, width
+    real :: x
+    if (z <= h_bl) then
+      w = 0.0
+    elseif (z >= h_bl + width) then
+      w = 1.0
+    else
+      x = max(0.0, min(1.0, (z-h_bl)/max(width,tiny(width))))
+      w = x*x*(3.0-2.0*x)
+    endif
+  end function smooth_bl_weight
+
+  ! Temperature is always relaxed at a FINITE rate: weak in the BL,
+  ! stronger aloft. Blend rates (1/tau), not time scales, then apply
+  ! the exact exponential step for arbitrary positive dt.
+  pure real function era5_temperature_alpha(z,h_bl,width,dt, &
+                                            tau_in,tau_above,p_hpa) &
+                                            result(alpha)
+    real, intent(in) :: z,h_bl,width,dt,tau_in,tau_above,p_hpa
+    real :: w, rate
+    ! Avoid extrapolating temperature beyond available ERA5 levels.
+    if (p_hpa < 700.0 .or. p_hpa > 1000.0) then
+      alpha = 0.0
+      return
+    endif
+    w = smooth_bl_weight(z,h_bl,width)
+    rate = (1.0-w)/max(tau_in,tiny(tau_in)) + &
+           w/max(tau_above,tiny(tau_above))
+    alpha = 1.0 - exp(-max(dt,0.0)*rate)
+  end function era5_temperature_alpha
+
   pure real function era5_wind_alpha(z, h_bl, width, dt, tau, p_hpa) result(alpha)
     real, intent(in) :: z, h_bl, width, dt, tau, p_hpa
-    real :: alpha_bl, x, smooth
+    real :: alpha_bl, w
 
     ! Above 700 hPa we have no supplied reference wind. Do not invent one.
     if (p_hpa < 700.0) then
@@ -21,12 +57,9 @@ contains
     ! may be used for WEAK nudging only, never as an exact constraint.
     if (p_hpa > 1000.0 .or. z <= h_bl) then
       alpha = alpha_bl
-    elseif (z >= h_bl + width) then
-      alpha = 1.0
     else
-      x = max(0.0, min(1.0, (z - h_bl) / max(width, tiny(width))))
-      smooth = x*x*(3.0 - 2.0*x)
-      alpha = alpha_bl + (1.0 - alpha_bl)*smooth
+      w = smooth_bl_weight(z,h_bl,width)
+      alpha = alpha_bl + (1.0 - alpha_bl)*w
     endif
   end function era5_wind_alpha
 

@@ -13,6 +13,7 @@ module mod_io
   use ncio, only: nc_create, nc_write_dim, nc_write, nc_size, nc_dims, nc_read
   use datetime_module, only: datetime, timedelta, strptime, c_strftime
   use iso_c_binding
+  use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
 
   implicit none
 
@@ -674,6 +675,7 @@ double precision function netCDF_time(self, time_in) result(time_out)
 
     real :: data_in_1, data_in_2, data_in_3, data_in_4
     real :: scale_1, scale_2, scale_3, scale_4, scale_sum
+    real :: vals(4), weights(4)
  
     ! Working variables
     integer :: i, j
@@ -692,34 +694,28 @@ double precision function netCDF_time(self, time_in) result(time_out)
  
         if (filename_st == "Moorings") then
           scale_sum = self%r(i,j)+self%r2(i,j)+self%s(i,j)+self%s2(i,j)
+          if (scale_sum <= tiny(scale_sum) .or. .not.ieee_is_finite(scale_sum)) then
+            self%data2D(i,j)=-9999.
+            cycle
+          endif
           scale_1 = self%r(i,j)/scale_sum
           scale_2 = self%r2(i,j)/scale_sum
           scale_3 = self%s(i,j)/scale_sum
           scale_4 = self%s2(i,j)/scale_sum
         endif
 
-        ! HCR if one or more of the values is "missing"
-        scale_sum = 1.
-        if (data_in_1.le.-9999.0) then
-          scale_sum = scale_sum - scale_1 
-          scale_1 = 0.
+        vals=[data_in_1,data_in_2,data_in_3,data_in_4]
+        weights=[scale_1,scale_2,scale_3,scale_4]
+        where(.not.ieee_is_finite(vals) .or. vals <= -9999. .or. abs(vals)>1.e19)
+          vals=0.
+          weights=0.
+        endwhere
+        scale_sum=sum(weights)
+        if (scale_sum > tiny(scale_sum)) then
+          self%data2D(i,j)=sum(vals*weights)/scale_sum
+        else
+          self%data2D(i,j)=-9999.
         endif
-        if (data_in_2.le.-9999.0) then
-          scale_sum = scale_sum - scale_2 
-          scale_2 = 0.
-        endif
-        if (data_in_3.le.-9999.0) then
-          scale_sum = scale_sum - scale_3
-          scale_3 = 0.
-        endif
-        if (data_in_4.le.-9999.0) then
-          scale_sum = scale_sum - scale_4 
-          scale_4 = 0.
-        endif
-        self%data2D(i,j) = data_in_1*scale_1/scale_sum &
-                         + data_in_2*scale_2/scale_sum &
-                         + data_in_3*scale_3/scale_sum &
-                         + data_in_4*scale_4/scale_sum 
       enddo
     enddo
 

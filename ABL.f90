@@ -25,6 +25,7 @@
 PROGRAM ABL
 
   use omp_lib
+  use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
   use mod_io
   use physics_vars, only: ztop, rlb, ct_atmos
   use wind_nudging, only: bl_relative_ugvg, canonical_tile_fractions, max_active_bl
@@ -226,6 +227,7 @@ PROGRAM ABL
   read(10, nml=seaice_info)
   read(10, nml=forcing_info)
 
+  if (n_surf_cat < 1 .or. n_surf_cat > 3) error stop 'Supported category count is 1 to 3'
   ALLOCATE(const_z0(n_surf_cat))
   ALLOCATE(const_ct_ice(n_surf_cat))
   ALLOCATE(const_sic_init(n_surf_cat))
@@ -241,6 +243,22 @@ PROGRAM ABL
   if (nudge_above_bl.le.0. .or. nudge_in_bl.le.0. .or. &
       wind_transition_m.le.0. .or. ug_ref_offset_m.le.0.) &
     stop 'Relaxation times, transition width and UG offset must be positive'
+  if (nudge_in_bl < nudge_above_bl) error stop 'BL relaxation must be weaker than aloft'
+  if (timestep <= 0 .or. timestep > 3600) error stop 'Invalid timestep'
+  if (mnt_out <= 0 .or. hr_out <= 0) error stop 'Invalid output interval'
+  if (mod(mnt_out*60,timestep) /= 0) error stop 'Output interval must be a multiple of timestep'
+  if (ni < 3 .or. nj < 4 .or. ztop <= 0. .or. rlb <= 0. .or. ct_atmos <= 0.) &
+    error stop 'Invalid vertical grid'
+  if (any(.not.ieee_is_finite(const_sic_init)) .or. any(const_sic_init < 0.) .or. &
+      any(const_sic_init > 1.)) error stop 'Invalid prescribed SIC'
+  if (any(.not.ieee_is_finite(const_sit_init)) .or. any(.not.ieee_is_finite(const_snt_init)) .or. &
+      any(const_sit_init < 0.) .or. any(const_snt_init < 0.)) error stop 'Invalid ice/snow thickness'
+  if (any(const_z0 <= 0.) .or. any(const_ct_ice <= 0.)) error stop 'Invalid roughness/grid stretching'
+  if (do_tiling /= 0 .and. n_surf_cat < 2) error stop 'Tiling requires ice and water categories'
+  if (do_tiling == 0 .and. do_si_ics /= 1) error stop 'Single-column mode requires prescribed surface (do_si_ics=1)'
+  ! Shared mutable legacy physics state: do not allow unsafe multithreading.
+  call omp_set_dynamic(.false.)
+  call omp_set_num_threads(1)
 
   ! Initialization parameters (for compatibility with REAL*8 in function)
   !REAL(KIND=dbl) :: u_in, v_in, p_in, q_in, t_in
@@ -729,7 +747,7 @@ PROGRAM ABL
         sst(m,n) = 273.15 + 2. !set to 2 degrees above freezing point
         do n_si = 1,ncat
             sic(m,n,n_si) = const_sic_init(n_si)
-            if (n_si.lt.ncat) then
+            if (ncat.eq.1 .or. n_si.lt.ncat) then
                 sit(m,n,n_si) = const_sit_init(n_si)
                 snt(m,n,n_si) = const_snt_init(n_si)
             else
@@ -890,7 +908,7 @@ PROGRAM ABL
         sst(m,n) = 273.15 + 2. !set to 2 degrees above freezing point
         do n_si = 1,ncat
             sic(m,n,n_si) = const_sic_init(n_si)
-            if (n_si.lt.ncat) then
+            if (ncat.eq.1 .or. n_si.lt.ncat) then
                 sit(m,n,n_si) = const_sit_init(n_si)
                 snt(m,n,n_si) = const_snt_init(n_si)
             else
@@ -919,10 +937,10 @@ PROGRAM ABL
       print *, "HCR initialising tsoil ",m,n
       ! tsoil(m,n,:,:) = -4. + 273.15 ! t0%get_point(m,n) ! Initialise to this so that we don't have zeros in tsoil
       tsoil(m,n,:,:) = MIN(t0%get_point(m,n),273.15) ! Kelvin: cap initial snow/ice temperature at melting
-      tsoil(m,n,:,ncat) = 273.15 + 2. ! Set seawater tsoil to be 2 degrees above freezing
+      if (ncat > 1 .or. sit(m,n,1)+snt(m,n,1) <= 0.) tsoil(m,n,:,ncat)=sst(m,n)
       zsoil(m,n,:,:) = 0.
 
-      call check_seaice_values(sic(m,n,:),sit(m,n,:),snt(m,n,:),ncat)
+      if (ncat > 1) call check_seaice_values(sic(m,n,:),sit(m,n,:),snt(m,n,:),ncat)
       call canonical_tile_fractions(sic(m,n,:),do_tiling.ne.0,tile_fraction,fractions_ok)
       if (.not. fractions_ok) error stop 'Invalid initial tile fractions'
       sic(m,n,:)=tile_fraction
@@ -981,7 +999,7 @@ PROGRAM ABL
   ! Initialise output files
   call srfv_all%init('SRFV-ALL.nc', mgr, ngr, mask, rlon, rlat)
   call srfv_all%add_var("dummy")
-  call srfv_all%add_var("E0")
+  call srfv_all%add_var("E0",long_name="Turbulent kinetic energy at first stress level",units="m2 s-2")
   call srfv_all%add_var("u*")
   call srfv_all%add_var("uw")
   call srfv_all%add_var("vw")
@@ -1097,11 +1115,13 @@ PROGRAM ABL
   call srfv_balance%add_var("sw_net1")
   call srfv_balance%add_var("h01")
   call srfv_balance%add_var("e01")
+  if (ncat.gt.1) then
   call srfv_balance%add_var("gflux2")
   call srfv_balance%add_var("lw_net2")
   call srfv_balance%add_var("sw_net2")
   call srfv_balance%add_var("h02")
   call srfv_balance%add_var("e02")
+  endif
   if (ncat.gt.2) then
     call srfv_balance%add_var("gflux3")
     call srfv_balance%add_var("lw_net3")
@@ -1768,7 +1788,7 @@ PROGRAM ABL
       
             ! Use exactly the same areas as the pressure and output means.
             blht_raw=max_active_bl(tile_fraction,blht_each_cat(m,n,:))
-            if (blht_raw.gt.0.) then
+            if (blht_raw.ge.0.) then
               if (blht_max(m,n).gt.0.) then
                 ! Follow increasing BLH immediately; smooth decreases.
                 blht_max(m,n) = max(blht_raw, &
@@ -1779,7 +1799,7 @@ PROGRAM ABL
                 blht_max(m,n) = blht_raw
               endif
             else
-              blht_max(m,n) = -1.
+              blht_max(m,n) = zm(nj)
             endif
 
             ! now, add the new averaged arrays back to those to be carried
@@ -1827,7 +1847,7 @@ PROGRAM ABL
           call srfv_all%append_var("u*", ustar)
           call srfv_all%append_var("uw", uw(:,:,1))
           call srfv_all%append_var("vw", vw(:,:,1))
-          call srfv_all%append_var("wt0", wt(:,:,1))
+          call srfv_all%append_var("wt", wt(:,:,1))
           call srfv_all%append_var("km", km(:,:,1))
           call srfv_all%append_var("kh", kh(:,:,1))
     !        call srfv_all%append_var("1/LO", wlo)
@@ -1854,11 +1874,13 @@ PROGRAM ABL
           call srfv_balance%append_var("sw_net1",sw_net(:,:,1))
           call srfv_balance%append_var("h01",h0(:,:,1))
           call srfv_balance%append_var("e01",e0(:,:,1))
+          if (ncat.gt.1) then
           call srfv_balance%append_var("gflux2",gflux(:,:,2))
           call srfv_balance%append_var("lw_net2",lw_net(:,:,2))
           call srfv_balance%append_var("sw_net2",sw_net(:,:,2))
           call srfv_balance%append_var("h02",h0(:,:,2))
           call srfv_balance%append_var("e02",e0(:,:,2))
+          endif
           if (ncat.gt.2) then
             call srfv_balance%append_var("gflux3",gflux(:,:,3))
             call srfv_balance%append_var("lw_net3",lw_net(:,:,3))
@@ -2011,7 +2033,14 @@ PROGRAM ABL
 
       REAL, INTENT(IN) :: t, val0, val1
 
-      output = (1.-t)*val0 + t*val1
+      output=-9999.
+    if (t <= 0.) then
+      if (ieee_is_finite(val0) .and. val0 > -9999. .and. abs(val0)<1.e19) output=val0
+    elseif (t >= 1.) then
+      if (ieee_is_finite(val1) .and. val1 > -9999. .and. abs(val1)<1.e19) output=val1
+    elseif (ieee_is_finite(val0) .and. ieee_is_finite(val1)) then
+      if (min(val0,val1)>-9999. .and. max(abs(val0),abs(val1))<1.e19) output=(1.-t)*val0+t*val1
+    endif
 !      output = t*val0 + (1.-t)*val1
 
     END FUNCTION hourint

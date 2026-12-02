@@ -166,9 +166,9 @@ program test_wind_nudging
   call expect(stress_bl_height(zt_test,uw_test,vw_test),21.)
   uw_test=1.
   vw_test=0.
-  call expect(stress_bl_height(zt_test,uw_test,vw_test),-1.)
+  call expect(stress_bl_height(zt_test,uw_test,vw_test),41.)
   uw_test=0.
-  call expect(stress_bl_height(zt_test,uw_test,vw_test),-1.)
+  call expect(stress_bl_height(zt_test,uw_test,vw_test),0.)
   print *, "PASS: ERA5 relaxation, proxy, tile fraction and BL height tests"
 contains
   subroutine expect(actual, expected)

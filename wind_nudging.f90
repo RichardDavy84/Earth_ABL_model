@@ -43,6 +43,11 @@ contains
     else
       fractions(n)=1.-ice_sum
     endif
+    ! Numerical active-area cutoff; transfer tiny fractions to the largest tile.
+    ! Retain real small leads (e.g. 0.01 or 0.001 of the grid cell).
+    ice_sum=sum(fractions,mask=fractions < 1.e-6)
+    where(fractions < 1.e-6) fractions=0.
+    fractions(maxloc(fractions,dim=1))=maxval(fractions)+ice_sum
     ok=.true.
   end subroutine canonical_tile_fractions
 
@@ -55,7 +60,8 @@ contains
     h=-1.
     if (size(fractions) /= size(heights)) return
     active=fractions > 0. .and. heights > 0. .and. ieee_is_finite(heights)
-    if (any(active)) h=maxval(heights,mask=active)
+    if (any(fractions > 0. .and. (.not.ieee_is_finite(heights) .or. heights < 0.))) return
+    if (any(fractions > 0.)) h=maxval(heights,mask=fractions > 0.)
   end function max_active_bl
 
   ! First downward crossing of 5% of the reference surface stress.
@@ -76,7 +82,10 @@ contains
     if (.not. all(ieee_is_finite(vw(1:n-1)))) return
     if (any(zt(2:n-1) <= zt(1:n-2))) return
     previous=hypot(uw(1),vw(1))
-    if (previous <= tiny(previous)) return
+    if (previous <= 1.e-12) then
+      h=0. ! Calm/vanishing surface stress; separate from invalid profiles.
+      return
+    endif
     threshold=0.05*previous
     do j=2,n-1
       current=hypot(uw(j),vw(j))
@@ -86,6 +95,8 @@ contains
       endif
       previous=current
     enddo
+    ! No crossing: boundary layer may extend beyond the resolved domain.
+    h=zt(n)
   end function stress_bl_height
 
   ! Common, continuously differentiable BL-to-free-atmosphere weight.

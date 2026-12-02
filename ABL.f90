@@ -28,7 +28,8 @@ PROGRAM ABL
   use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
   use mod_io
   use physics_vars, only: ztop, rlb, ct_atmos
-  use wind_nudging, only: bl_relative_ugvg, canonical_tile_fractions, max_active_bl
+  use wind_nudging, only: bl_relative_ugvg, canonical_tile_fractions, max_active_bl, &
+      era5_sample, hydrostatic_profile
 
   !-------------! Inputs needed are:
   !.  albedo - Surface albedo
@@ -119,7 +120,14 @@ PROGRAM ABL
   ! Then surface fields: Mean surface downward long-wave radiation
   ! flux; Mean surface downward short-wave radiation flux, surface
   ! pressure, specific humidity at surface, and temperature at surface
-  TYPE(input_var) :: p0, q0, t0, d0
+  TYPE(input_var) :: p0, p0_next, q0, t0, d0
+  CHARACTER(len=4) :: pressure_year
+  CHARACTER(len=3) :: pressure_var
+  LOGICAL :: sp_exists
+  REAL :: ps_forcing, ps_init, q_init_rh, fnqs, sampled
+  REAL :: p_initial(nj)
+  INTEGER :: k_init
+  EXTERNAL fnqs
   ! REAL :: u850_init_HR, v850_init_HR, t850_init_HR, sdlw_init_HR, sdsw_init_HR
 
   ! u, v and t at the following pressure levels:
@@ -172,6 +180,12 @@ PROGRAM ABL
   REAL, DIMENSION(:,:), ALLOCATABLE :: ug_proxy_out, vg_proxy_out
   REAL, DIMENSION(:,:), ALLOCATABLE :: ug_ref_z_out, ug_ref_p_out, ug_status_out
   REAL, DIMENSION(:), ALLOCATABLE :: p_proxy
+  REAL, ALLOCATABLE :: t_era_tile(:,:), rate_uv_tile(:,:), rate_t_tile(:,:)
+  REAL, ALLOCATABLE :: du_tile(:,:), dv_tile(:,:), dt_tile(:,:)
+  REAL, ALLOCATABLE :: t_era_out(:,:,:), rate_uv_out(:,:,:), rate_t_out(:,:,:)
+  REAL, ALLOCATABLE :: du_out(:,:,:), dv_out(:,:,:), dt_out(:,:,:)
+  REAL, ALLOCATABLE :: bl_used(:,:), trans_used(:,:), tke_bl_out(:,:)
+  REAL, ALLOCATABLE :: tke_bl_tile(:)
   REAL, PARAMETER :: blht_decay_seconds = 300.0
   INTEGER :: nudge_grad
   INTEGER :: print_out
@@ -356,7 +370,11 @@ PROGRAM ABL
   ALLOCATE(u_hPa,v_hPa,mold=t_hPa)
 
   ALLOCATE(u_Pa_to_z(mgr,ngr,nj))
-  ALLOCATE(v_Pa_to_z,mold=u_Pa_to_z)
+  ALLOCATE(v_Pa_to_z,t_era_out,rate_uv_out,rate_t_out,du_out,dv_out,dt_out,mold=u_Pa_to_z)
+  ALLOCATE(bl_used,trans_used,tke_bl_out,mold=ustar)
+  t_era_out=-9999.; rate_uv_out=0.; rate_t_out=0.
+  du_out=0.; dv_out=0.; dt_out=0.
+  bl_used=-9999.; trans_used=-9999.; tke_bl_out=-9999.
 
   ALLOCATE(dedzs(mgr,ngr,ni,ncat))
   ALLOCATE(tsoil,zsoil,mold=dedzs)
@@ -373,7 +391,14 @@ PROGRAM ABL
   ! Initialise input files and read initial field
   ! example code for p0
   ! Initial conditions
-  call p0%init("msl",forcing_dir, rlon, rlat, time0, "ERA")
+  write(pressure_year,'(I4.4)') s_year
+  inquire(file=trim(forcing_dir)//'/ERA5_sp_y'//pressure_year//'.nc',exist=sp_exists)
+  pressure_var='msl'
+  if (sp_exists) pressure_var='sp'
+  print *, 'Surface pressure forcing variable: ',trim(pressure_var)
+  if (.not.sp_exists) print *, 'Using MSL as surface pressure approximation over ocean'
+  call p0%init(trim(pressure_var),forcing_dir, rlon, rlat, time0, "ERA")
+  call p0_next%init(trim(pressure_var),forcing_dir, rlon, rlat, time0, "ERA")
   call t0%init("t2m",forcing_dir, rlon, rlat, time0, "ERA")
   if (use_d2m.eq.1) then
       call d0%init("d2m",forcing_dir, rlon, rlat, time0, "ERA")
@@ -979,6 +1004,30 @@ PROGRAM ABL
             p_each_cat(m,n,:,n_si), tld_each_cat(m,n,:,n_si), ni,                        & ! prognostics
             dedzs(m,n,:,n_si),tsoil(m,n,:,n_si),zsoil(m,n,:,n_si),                       &
             dzeta(m,n,n_si),ice_snow_thick(m,n,n_si) )           ! for "soil" temperatures !!! CHECK THIS IS RIGHT!
+          ps_init=p0%get_point(m,n)
+          if (.not.ieee_is_finite(ps_init) .or. ps_init<50000. .or. ps_init>110000.) &
+            error stop 'Invalid initial surface pressure'
+          q_init_rh=0.7
+          if (ieee_is_finite(q0_val) .and. q0_val>=0. .and. q0_val<0.05) &
+            q_init_rh=max(0.,min(1.,q0_val/max(1.e-8,fnqs(ps_init,t0%get_point(m,n)))))
+          p_initial=p_each_cat(m,n,:,n_si)
+          do k_init=2,nj
+            sampled=era5_sample(p_initial(k_init)/100.,era5_plev,t_hPa(m,n,:),150.,350.)
+            if (sampled>0.) t_each_cat(m,n,k_init,n_si)=sampled
+            sampled=era5_sample(p_initial(k_init)/100.,era5_plev,u_hPa(m,n,:),-200.,200.)
+            if (sampled>-9999.) u_each_cat(m,n,k_init,n_si)=sampled
+            sampled=era5_sample(p_initial(k_init)/100.,era5_plev,v_hPa(m,n,:),-200.,200.)
+            if (sampled>-9999.) v_each_cat(m,n,k_init,n_si)=sampled
+            q_each_cat(m,n,k_init,n_si)=q_init_rh*fnqs(p_initial(k_init),t_each_cat(m,n,k_init,n_si))
+          enddo
+          if (sit(m,n,n_si)+snt(m,n,n_si)<=0.) then
+            t_each_cat(m,n,1,n_si)=sst(m,n)
+          else
+            t_each_cat(m,n,1,n_si)=tsoil(m,n,1,n_si)
+          endif
+          call hydrostatic_profile(ps_init,zm,t_each_cat(m,n,:,n_si),q_each_cat(m,n,:,n_si), &
+                                   p_each_cat(m,n,:,n_si))
+          if (n_si==1) theta(m,n,:)=t_each_cat(m,n,:,1)*(ps_init/p_each_cat(m,n,:,1))**(287./1010.)
           if (print_out.eq.1) then
               print *, "initialised for ", m, n, ncat
               CALL system_clock(time_c, time_cr, time_cm)
@@ -1009,7 +1058,10 @@ PROGRAM ABL
 ! call srfv_all%add_var("1/LO")
   call srfv_all%add_var("T0")
   call srfv_all%add_var("blht")
-  call srfv_all%add_var("blht_nudge")
+  call srfv_all%add_var("blht_nudge",long_name="BL threshold actually used in current solve",units="m")
+  call srfv_all%add_var("blht_next",long_name="Filtered BL threshold for next solve",units="m")
+  call srfv_all%add_var("transition_width",units="m")
+  call srfv_all%add_var("blht_tke",long_name="Area mean TKE-based BL depth",units="m")
   call srfv_all%add_var("ug_proxy")
   call srfv_all%add_var("vg_proxy")
   call srfv_all%add_var("ug_ref_z")
@@ -1065,7 +1117,13 @@ PROGRAM ABL
   call Met%add_var("q", "zm")
   call Met%add_var("qi", "zm")
   call Met%add_var("u_from_ERA", "zm")
-  call Met%add_var("v_from_ERA", "zm")
+  call Met%add_var("v_from_ERA", "zm",units="m s-1",missing_value=-9999.)
+  call Met%add_var("t_from_ERA","zm",units="K",missing_value=-9999.)
+  call Met%add_var("lambda_uv","zm",units="s-1",long_name="Implicit U/V relaxation rate")
+  call Met%add_var("lambda_t","zm",units="s-1",long_name="Implicit temperature relaxation rate")
+  call Met%add_var("nudge_du","zm",units="m s-2")
+  call Met%add_var("nudge_dv","zm",units="m s-2")
+  call Met%add_var("nudge_dt","zm",units="K s-1")
 
   ! Whether ncat > 1 or not, we create this. This is so that if ncat = 1, we can check Met_SI1 = Met (validation)
   call Met_SI1%init('Met_SI1.nc', mgr, ngr, mask, rlon, rlat, zm=zm)
@@ -1222,12 +1280,15 @@ PROGRAM ABL
 !$OMP& PRIVATE(uw_sum_cat, vw_sum_cat, km_sum_cat, kh_sum_cat, ustar_sum_cat, p_sum_cat) &
 !$OMP& PRIVATE(tld_sum_cat, blht_sum_cat, rif_blht_sum_cat) &
 !$OMP& PRIVATE(u_era_tile, v_era_tile, blht_raw, p_proxy) &
+!$OMP& PRIVATE(t_era_tile, rate_uv_tile, rate_t_tile, du_tile, dv_tile, dt_tile, tke_bl_tile, ps_forcing) &
 !$OMP& PRIVATE(ug_column, vg_column, ug_p_ref, ug_z_ref) &
 !$OMP& PRIVATE(tile_fraction, fractions_ok, ug_proxy_status, sic_before) &
 !$OMP& PRIVATE(area_conc, slon, jd, ha, do_merge_columns) &
 !$OMP& FIRSTPRIVATE(time, merge_cnt, loaded_already)
 
   allocate(u_era_tile(nj,ncat), v_era_tile(nj,ncat), p_proxy(nj))
+  allocate(t_era_tile(nj,ncat),rate_uv_tile(nj,ncat),rate_t_tile(nj,ncat), &
+           du_tile(nj,ncat),dv_tile(nj,ncat),dt_tile(nj,ncat),tke_bl_tile(ncat))
   tid = omp_get_thread_num()
 
   !$OMP CRITICAL
@@ -1261,7 +1322,9 @@ PROGRAM ABL
       endif
       ! If repeat timestep forcing, only need to do this once...
       if (loaded_already.eq.0) then
-          call t850_now%read_input(ERA_time, "ERA")
+          call p0%read_input(ERA_time, "ERA")
+           call p0_next%read_input(next_time, "ERA")
+           call t850_now%read_input(ERA_time, "ERA")
           call u850_now%read_input(ERA_time, "ERA")
           call v850_now%read_input(ERA_time, "ERA")
           call sdlw_now%read_input(ERA_time, "ERA")
@@ -1397,11 +1460,15 @@ PROGRAM ABL
 
             ! Time integration
             tint = real(jm-1)/real(nmts)
+            if (repeat_forcing.eq.-1) tint=0.
+            ps_forcing=hourint(tint,p0%get_point(m,n),p0_next%get_point(m,n))
+            if (.not.ieee_is_finite(ps_forcing) .or. ps_forcing<50000. .or. ps_forcing>110000.) &
+              error stop 'Invalid ERA5 surface pressure'
             sdlw = hourint(tint, sdlw_now%get_point(m,n), sdlw_next%get_point(m,n))
             sdsw = hourint(tint, sdsw_now%get_point(m,n), sdsw_next%get_point(m,n))
             if (use_d2m.eq.1) then
-              call SpecHum_from_d2m(d2m_now%get_point(m,n), p_each_cat(m,n,1,1), q1)
-              call SpecHum_from_d2m(d2m_next%get_point(m,n), p_each_cat(m,n,1,1), q2)
+              call SpecHum_from_d2m(d2m_now%get_point(m,n), ps_forcing, q1)
+              call SpecHum_from_d2m(d2m_next%get_point(m,n), ps_forcing, q2)
               q2m = hourint(tint, q1, q2)
             else
               q2m = hourint(tint, q2m_now%get_point(m,n), q2m_next%get_point(m,n))
@@ -1632,7 +1699,9 @@ PROGRAM ABL
               p_proxy=p_proxy+tile_fraction(n_si)*p_each_cat(m,n,:,n_si)
             enddo
 
-            if (blht_max(m,n).gt.0.) then
+            if (p_proxy(1)<=0.) error stop 'Invalid shared pressure profile'
+            p_proxy=p_proxy*(ps_forcing/p_proxy(1))
+            if (blht_max(m,n).ge.0.) then
               ug_z_ref=blht_max(m,n)+ug_ref_offset_m
             else
               ug_z_ref=-1.
@@ -1656,10 +1725,7 @@ PROGRAM ABL
                 ! retain the old integration path until coupling is revised.
                 if (tile_fraction(n_si)<=0. .and. do_si_coupling==-1) cycle
 
-                ! Update first q level with that from ERA5
-                if (nudge_q2m.eq.1) then
-                    q_each_cat(m,n,1,n_si) = q2m
-                endif
+                ! q2m is an atmospheric reference, not a skin boundary.
 
                 ! SOILTDM must see the OLD zsoil/tsoil grid so it can remap
                 ! temperatures if sit+snt changes. Other legacy schemes retain
@@ -1685,7 +1751,7 @@ PROGRAM ABL
 !                  ct_ice(m,n,n_si),  &
     !              z0(m,n),                                                  & ! Internal or from coupler?
 !                  taur(m,n),                                                & ! Internal variable
-                  p0%get_point(m,n),                                        & ! From file
+                  ps_forcing,                                               & ! ERA5 surface pressure
                   ds, ha, jd,                                               &
                   nj,                                                       & ! Number of vertical grid points
                   nv,                                                       & ! Always 6?
@@ -1706,7 +1772,10 @@ PROGRAM ABL
                   do_si_coupling, nudge_level, nudge_above_bl, nudge_in_bl, nudge_grad, &
                   wind_transition_m, &
                   gflux(m,n,n_si), lw_net(m,n,n_si), sw_net(m,n,n_si), h0(m,n,n_si), e0(m,n,n_si), &
-                  u_era_tile(:,n_si), v_era_tile(:,n_si))
+                  u_era_tile(:,n_si), v_era_tile(:,n_si), p_proxy, q2m, nudge_q2m, &
+                  t_era_tile(:,n_si),rate_uv_tile(:,n_si),rate_t_tile(:,n_si), &
+                  du_tile(:,n_si),dv_tile(:,n_si),dt_tile(:,n_si), &
+                  bl_used(m,n),trans_used(m,n),tke_bl_tile(n_si))
 !$OMP END CRITICAL(ABL_PHYSICS_STATE)
              
                 ! Keep the derived total thickness synchronized with sit/snt.
@@ -1735,6 +1804,8 @@ PROGRAM ABL
             v_sum_cat(:) = 0
             u_Pa_to_z(m,n,:) = 0.
             v_Pa_to_z(m,n,:) = 0.
+            t_era_out(m,n,:)=0.; rate_uv_out(m,n,:)=0.; rate_t_out(m,n,:)=0.
+            du_out(m,n,:)=0.; dv_out(m,n,:)=0.; dt_out(m,n,:)=0.; tke_bl_out(m,n)=0.
             t_sum_cat(:) = 0
             q_sum_cat(:) = 0
             qi_sum_cat(:) = 0
@@ -1766,10 +1837,15 @@ PROGRAM ABL
               u_sum_cat = u_sum_cat + u_each_cat(m,n,:,n_si)*area_conc
               v_sum_cat = v_sum_cat + v_each_cat(m,n,:,n_si)*area_conc
               ! Use identical tile weights for ERA5 comparison profiles.
-              u_Pa_to_z(m,n,:) = u_Pa_to_z(m,n,:) + &
-                                  area_conc*u_era_tile(:,n_si)
-              v_Pa_to_z(m,n,:) = v_Pa_to_z(m,n,:) + &
-                                  area_conc*v_era_tile(:,n_si)
+              u_Pa_to_z(m,n,:)=u_era_tile(:,n_si)
+              v_Pa_to_z(m,n,:)=v_era_tile(:,n_si)
+              t_era_out(m,n,:)=t_era_tile(:,n_si)
+              rate_uv_out(m,n,:)=rate_uv_out(m,n,:)+area_conc*rate_uv_tile(:,n_si)
+              rate_t_out(m,n,:)=rate_t_out(m,n,:)+area_conc*rate_t_tile(:,n_si)
+              du_out(m,n,:)=du_out(m,n,:)+area_conc*du_tile(:,n_si)
+              dv_out(m,n,:)=dv_out(m,n,:)+area_conc*dv_tile(:,n_si)
+              dt_out(m,n,:)=dt_out(m,n,:)+area_conc*dt_tile(:,n_si)
+              tke_bl_out(m,n)=tke_bl_out(m,n)+area_conc*tke_bl_tile(n_si)
               t_sum_cat = t_sum_cat + t_each_cat(m,n,:,n_si)*area_conc
               q_sum_cat = q_sum_cat + q_each_cat(m,n,:,n_si)*area_conc
               qi_sum_cat = qi_sum_cat + qi_each_cat(m,n,:,n_si)*area_conc
@@ -1858,7 +1934,10 @@ PROGRAM ABL
     !        call srfv_all%append_var("1/LO", wlo)
           call srfv_all%append_var("T0", t(:,:,1))
           call srfv_all%append_var("blht", blht)
-          call srfv_all%append_var("blht_nudge", blht_max)
+          call srfv_all%append_var("blht_nudge", bl_used)
+          call srfv_all%append_var("blht_next", blht_max)
+          call srfv_all%append_var("transition_width", trans_used)
+          call srfv_all%append_var("blht_tke", tke_bl_out)
           call srfv_all%append_var("ug_proxy", ug_proxy_out)
           call srfv_all%append_var("vg_proxy", vg_proxy_out)
           call srfv_all%append_var("ug_ref_z", ug_ref_z_out)
@@ -1908,6 +1987,12 @@ PROGRAM ABL
           call Met%append_var("qi", qi)
           call Met%append_var("u_from_ERA", u_Pa_to_z)
           call Met%append_var("v_from_ERA", v_Pa_to_z)
+          call Met%append_var("t_from_ERA", t_era_out)
+          call Met%append_var("lambda_uv",rate_uv_out)
+          call Met%append_var("lambda_t",rate_t_out)
+          call Met%append_var("nudge_du",du_out)
+          call Met%append_var("nudge_dv",dv_out)
+          call Met%append_var("nudge_dt",dt_out)
           print *, "Should have appended... HCR2026"
 
           call Met_SI1%append_time(time)
@@ -2029,7 +2114,8 @@ PROGRAM ABL
 
     enddo
   enddo
-  deallocate(u_era_tile, v_era_tile, p_proxy)
+  deallocate(u_era_tile, v_era_tile, p_proxy,t_era_tile,rate_uv_tile,rate_t_tile, &
+             du_tile,dv_tile,dt_tile,tke_bl_tile)
 !$OMP END PARALLEL
 
   CONTAINS

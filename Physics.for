@@ -7,27 +7,35 @@ c=======================================================================
       IMPLICIT none
       INTEGER nj,j
       REAL p(nj),q(nj),qi(nj),t(nj),cp,latent
-      REAL fnqs,qsat,dq
-cfnqs,dq,qsat,rtmp
-c
+      REAL fnqs,qsat,dq,lo,hi,mid,fmid
+      INTEGER iter
+      EXTERNAL fnqs
       do 100 j=2,nj
-          qsat=fnqs(p(j),t(j))
-        if(q(j).gt.qsat) then
-c---------Condense extra vapor to fog and add latent heat
-          dq=(q(j)-qsat)/(1.+2.732e7/t(j)*qsat/t(j))!Supersat.Watervapor
-          t(j)=t(j)+latent/cp*dq                     ! Latent heat added
-          q(j)=fnqs(p(j),t(j))             ! In-cloud RH is 100% on exit
-          qi(j)=qi(j)+dq                         ! dq added to fog/cloud
-        else
-c---------Vaporize fog if it exists during subsaturation:
-          dq=min(0.,qi(j)-(q(j)-qsat))
-            if(dq.gt.0.) q(j)=qsat
-          qi(j)=dq
+        q(j)=max(0.,q(j))
+        qi(j)=max(0.,qi(j))
+        qsat=fnqs(p(j),t(j))
+        if (q(j).gt.qsat .or. qi(j).gt.0.) then
+c         Bounded saturation adjustment: positive dq is condensation.
+          lo=-qi(j)
+          hi=q(j)
+          if (q(j)-lo.le.fnqs(p(j),t(j)+latent/cp*lo)) then
+            dq=lo
+          else
+            do iter=1,30
+              mid=.5*(lo+hi)
+              fmid=q(j)-mid-fnqs(p(j),t(j)+latent/cp*mid)
+              if (fmid.gt.0.) then
+                lo=mid
+              else
+                hi=mid
+              endif
+            enddo
+            dq=.5*(lo+hi)
+          endif
+          t(j)=t(j)+latent/cp*dq
+          q(j)=max(0.,q(j)-dq)
+          qi(j)=max(0.,qi(j)+dq)
         endif
-c      IF(qi(j).gt.0.) then
-c        WRITE(6,'(1x,"j,q,qs,dq,qi:",i4,4e13.6)') j,q(j),qsat,dq,qi(j)
-c        stop
-c      ENDIF
  100  continue
 c
       return
@@ -485,6 +493,21 @@ c
       return
       END
 
+c     Saturation specific humidity at water or snow/ice skin.
+      REAL FUNCTION surface_qsat(pres,temp,ice_depth)
+      implicit none
+      real pres,temp,ice_depth,tc,es,fnqs
+      external fnqs
+      if (ice_depth.gt.0. .and. temp.lt.273.15) then
+        tc=temp-273.15
+        es=611.15*exp(22.452*tc/(272.55+tc))
+        surface_qsat=.622*es/(pres-.378*es)
+      else
+        surface_qsat=fnqs(pres,temp)
+      endif
+      end
+
+
 C     Last change:  WS   13 Dec 2005    1:36 am
 c======================================================================*
 c       Subroutine SUBGRID  --- calculating grid mesh zm and zt        *
@@ -753,7 +776,8 @@ c     1            -exp(-tg)*cos(tg-(20.-45.)*rpi)*SQRT(2.)*SIN(20.*rpi))
 c        v   (j)=ug*exp(-tg)*sin(tg-(20.-45.)*rpi)*SQRT(2.)*SIN(20.*rpi)
 cccc
         t   (j)=t(1)-tgamma*zm(j)
-        p   (j)=p(j-1)-p(j-1)/t(j-1)*grav/rgas*deta/dedzt(j-1)
+        p(j)=p(j-1)*exp(-grav*(zm(j)-zm(j-1))/
+     1       (rgas*.5*(t(j-1)+t(j))))
 c	p   (j)=p(j-1)-p(j-1)/t(j-1)*grav/rgas*(zm(j)-zm(j-1))
         q   (j)=0.167*fnqs(p(j),t(j))!.8*fnqs(p(j),t(j))
         qi  (j)=0.
@@ -1322,7 +1346,8 @@ c                 d -- right hand side of difference matrix            *
 c***********************************************************************
       SUBROUTINE coeffi(a,alfa,b,beta,c,d,e,ep,p,q,qi,t,u,v,uw,vw,
      1 dedzm,dedzt,kh,km,tld,wa,ipvt,nj,nv,wind_fix_top,
-     2 u_top_era,v_top_era)
+     2 temp_fix_top,u_era,v_era,theta_era,rate_uv,rate_t,rate_q,
+     3 q2m_target)
 c     1           dedzt,rnet,kh,km,tld,zm,wa,wlo,ipvt,nj,nv,nw)
 
       USE physics_vars, only: alpha, betag, deta, ds, fc, ug, vg, zero
@@ -1330,7 +1355,9 @@ c     1           dedzt,rnet,kh,km,tld,zm,wa,wlo,ipvt,nj,nv,nw)
       IMPLICIT none
 c      INTEGER nj,nv,nw,ipvt(nv)
       INTEGER nj,nv,ipvt(nv),wind_fix_top
-      REAL u_top_era,v_top_era
+      INTEGER temp_fix_top
+      REAL u_era(nj),v_era(nj),theta_era(nj),rate_uv(nj),
+     1     rate_t(nj),rate_q(nj),q2m_target
 c      REAL a(nv,nv),alfa(nj,nv,nv),b(nv,nv),beta(nj,nv),c(nv,nv),d(nv)
       REAL a(nv,nv),alfa(nj,nv,nv),b(nv,nv),beta(nj,nv),c(nv,nv),
      1     d(nv)
@@ -1472,7 +1499,7 @@ c---------Source terms
       d(1)=zero
       d(2)=zero
       d(3)=t(j)
-      d(4)=q(jp)+q(j)*(fnqs(p(j),t(j))-q(jp))  ! q(j)
+      d(4)=q(j) ! Prescribed physical skin saturation humidity.
       d(5)=qi(j)
       d(6)=zero
 c
@@ -1605,6 +1632,15 @@ c---------Source terms
       d(2)=v(j)/ds+fc*ug
       d(3)=t(j)/ds                                            ! +rnet(j)
       d(4)=q(j)/ds
+c     Implicit ERA5 relaxation: positive diagonal coefficients.
+      b(1,1)=b(1,1)+rate_uv(j)
+      b(2,2)=b(2,2)+rate_uv(j)
+      b(3,3)=b(3,3)+rate_t(j)
+      b(4,4)=b(4,4)+rate_q(j)
+      d(1)=d(1)+rate_uv(j)*u_era(j)
+      d(2)=d(2)+rate_uv(j)*v_era(j)
+      d(3)=d(3)+rate_t(j)*theta_era(j)
+      if (rate_q(j).gt.0.) d(4)=d(4)+rate_q(j)*q2m_target
       d(5)=qi(j)/ds
       d(6)=e(j)/ds-(1.-rdis)*ep(j)+(1.-rdif)*dedzt(j)
      1               *.5*( (km(jp)+km(j))*dedzm(jp)*(e(jp)-e(j))
@@ -1762,10 +1798,15 @@ c     Otherwise retain the original zero-shear boundary.
       if (wind_fix_top.eq.1) then
          a(1,1)=zero
          b(1,1)=1.
-         d(1)=u_top_era
+         d(1)=u_era(nj)
          a(2,2)=zero
          b(2,2)=1.
-         d(2)=v_top_era
+         d(2)=v_era(nj)
+      endif
+      if (temp_fix_top.eq.1) then
+         a(3,3)=zero
+         b(3,3)=1.
+         d(3)=theta_era(nj)
       endif
 c
         call factor(alfa,beta,wa,ipvt,j,nj,a,b,c,d,nv)
@@ -2109,7 +2150,12 @@ c     Outputs: specific humidity (q2m) for use in ABL
       beta_h=0.37803
       sl_h=0
 
-      tp_h=d2m_in
+      if (d2m_in.lt.150. .or. d2m_in.gt.350. .or.
+     1    mslp_in.lt.50000. .or. mslp_in.gt.110000.) then
+        q2m_out=-9999.
+        return
+      endif
+      tp_h=d2m_in-273.15 ! ERA5 dewpoint is Kelvin.
 
       f_h=1.+A_h+mslp_in*1e-2*(B_h+C_h*tp_h*tp_h)
       est_h=a_sh*exp((b_sh-tp_h/d_sh)*tp_h/(tp_h+c_sh))*(1-5.37e-4*sl_h)

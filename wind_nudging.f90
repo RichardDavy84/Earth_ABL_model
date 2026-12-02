@@ -6,7 +6,87 @@ module wind_nudging
   public :: era5_wind_alpha, era5_temperature_alpha
   public :: smooth_bl_weight, bl_relative_ugvg
   public :: canonical_tile_fractions, max_active_bl, stress_bl_height
+  public :: era5_sample, hydrostatic_profile, bulk_ri_height, tke_height
 contains
+  ! Safe linear interpolation on descending pressure levels.
+  pure real function era5_sample(p_hpa,levels,values,lo,hi) result(v)
+    use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
+    real,intent(in)::p_hpa,levels(:),values(:),lo,hi
+    integer :: k,n
+    real :: f
+    v=-9999.
+    n=size(levels)
+    if (n<1 .or. size(values)/=n) return
+    if (.not.ieee_is_finite(p_hpa)) return
+    do k=1,n
+      if (abs(p_hpa-levels(k)) <= 1.e-4) then
+        if (ieee_is_finite(values(k)) .and. values(k)>=lo .and. values(k)<=hi) v=values(k)
+        return
+      endif
+    enddo
+    do k=1,n-1
+      if (p_hpa<levels(k) .and. p_hpa>levels(k+1)) then
+        if (.not.all(ieee_is_finite(values(k:k+1)))) return
+        if (any(values(k:k+1)<lo) .or. any(values(k:k+1)>hi)) return
+        f=(p_hpa-levels(k))/(levels(k+1)-levels(k))
+        v=(1.-f)*values(k)+f*values(k+1)
+        return
+      endif
+    enddo
+  end function era5_sample
+
+  ! Integrate hydrostatic pressure on the geometric height grid.
+  pure subroutine hydrostatic_profile(ps,z,t,q,p)
+    real,intent(in)::ps,z(:),t(:),q(:)
+    real,intent(out)::p(:)
+    real :: tv
+    integer :: k
+    p(1)=ps
+    do k=2,size(z)
+      tv=0.5*(t(k-1)*(1.+0.608*max(0.,q(k-1)))+t(k)*(1.+0.608*max(0.,q(k))))
+      p(k)=p(k-1)*exp(-9.807*(z(k)-z(k-1))/(287.*tv))
+    enddo
+  end subroutine hydrostatic_profile
+
+  ! Uncapped bulk Ri relative to first atmospheric node.
+  pure real function bulk_ri_height(z,theta,q,u,v) result(h)
+    real,intent(in)::z(:),theta(:),q(:),u(:),v(:)
+    real :: base,ri,previous,thv
+    integer :: k
+    h=-1.
+    base=theta(2)*(1.+0.608*q(2))
+    previous=0.
+    do k=3,size(z)
+      thv=theta(k)*(1.+0.608*q(k))
+      ri=9.807/base*(thv-base)*(z(k)-z(2))/max(0.01,(u(k)-u(2))**2+(v(k)-v(2))**2)
+      if (previous<0.25 .and. ri>=0.25) then
+        h=z(k-1)+(z(k)-z(k-1))*(0.25-previous)/(ri-previous)
+        return
+      endif
+      previous=ri
+    enddo
+  end function bulk_ri_height
+
+  ! TKE depth: first 5% crossing of reference lowest-level TKE.
+  pure real function tke_height(z,e) result(h)
+    real,intent(in)::z(:),e(:)
+    real :: threshold
+    integer :: k
+    h=-1.
+    if (e(1)<=1.e-7) then
+      h=0.
+      return
+    endif
+    threshold=0.05*e(1)
+    do k=2,size(z)-1
+      if (e(k-1)>threshold .and. e(k)<=threshold) then
+        h=z(k-1)+(z(k)-z(k-1))*(e(k-1)-threshold)/(e(k-1)-e(k))
+        return
+      endif
+    enddo
+    h=z(size(z))
+  end function tke_height
+
   ! One canonical set of area weights. The last tiled category is
   ! open water, whose fraction is the residual of the ice fractions.
   ! Reject non-finite or substantially invalid ICE fractions. Correct

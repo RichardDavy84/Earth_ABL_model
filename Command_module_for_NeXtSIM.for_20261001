@@ -35,7 +35,9 @@ c     1    sic, sit, snt, sst, !HCRadd
      1    do_si_coupling, nudge_level, 
      1    nudge_above_bl,nudge_in_bl,nudge_grad,
      1    wind_transition_m,
-     1    gflux, lw_net, sw_net, h0, e0, u_Pa_to_z, v_Pa_to_z)
+     1    gflux,lw_net,sw_net,h0,e0,u_Pa_to_z,v_Pa_to_z,
+     1    p_ref,q2m_target,nudge_q2m,t_Pa_to_z,rate_uv,rate_t,
+     1    du_nudge,dv_nudge,dt_nudge,h_used,width_used,tke_blht)
 
 c      SUBROUTINE Integrate_NeXtSIM_ABL(albedo,t700,u700,v700,t750,u750,
 c     1    v750,t775,u775,v775,t800,u800,v800,t825,u825,v825,t850,
@@ -71,8 +73,10 @@ C     3 wqi0, wt0
      1 betam, betah, gammam, gammah,alpha, betag, ds, fc, grav,
      2 rl0, vk, zero, qistar, qstar, tstar, uw0, vw0, wq0,
      3 wqi0, wt0, ug, vg, z0
-      use wind_nudging, only: era5_wind_alpha,
-     1                        era5_temperature_alpha,stress_bl_height
+      use wind_nudging, only: stress_bl_height,smooth_bl_weight,
+     1          era5_sample,hydrostatic_profile,bulk_ri_height,
+     2          tke_height
+      use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
 
       IMPLICIT none
       INTEGER nj,nv,nw,ir, ni
@@ -127,7 +131,13 @@ c      REAL*8 u_in,v_in
       REAL min_zm,max_zm
       PARAMETER(nplev=12)
       REAL t_hPa(nplev),u_hPa(nplev),v_hPa(nplev),hPa(nplev)
-      REAL t_Pa_to_z(nj),u_Pa_to_z(nj),v_Pa_to_z(nj), nudge_fac(nj)
+      REAL t_Pa_to_z(nj),u_Pa_to_z(nj),v_Pa_to_z(nj),p_ref(nj)
+      REAL rate_uv(nj),rate_t(nj),rate_q(nj),theta_ref(nj)
+      REAL du_nudge(nj),dv_nudge(nj),dt_nudge(nj)
+      REAL q2m_target,h_used,width_used,tke_blht,weight,rate,p_h
+      REAL surface_qsat
+      INTEGER nudge_q2m,temp_fix_top,j2m
+      EXTERNAL surface_qsat
 C      INTEGER Locations(nplev)
       REAL zm_at_p(nplev)
       REAL height_hPa,nudge_above_bl,nudge_in_bl
@@ -184,7 +194,7 @@ c      REAL ntsw, ntlw, mslhf, msshf
 c---------Function used for calculating saturated specific humidity
       EXTERNAL fnqs
 c===================Set constants
-      p0=p(1)                        ! Surface pressure for dust component
+      p(1)=p0 ! Current ERA5 surface pressure in Pa.
 
 c     Shared ERA5 wind proxy sampled at Hmax+200 m. It is calculated
 c     once in ABL.f90 from active-tile pressure; no per-tile variation.
@@ -221,6 +231,16 @@ c---------Constants used in similarity functions
 c===================Specify some constants associated with the closure
 
         alpha=.3
+c     Set the physical skin before the atmospheric solve.
+      if (sit+snt.le.0.) then
+         t(1)=sst
+      else
+         t(1)=min(tsoil(1),273.15)
+      endif
+      u(1)=0.
+      v(1)=0.
+      q(1)=surface_qsat(p(1),t(1),sit+snt)
+      qi(1)=0.
         betag=grav/t(1)
         rifc=1./betam
         rl0=100.           !300
@@ -279,165 +299,75 @@ c     1                  +.134208*SIN(ar)+.004177*SIN(2.*ar)
 c---------Calculating surface fluxes using Monin-Obukhov similarity
         ! ha=(1.*jm/nmts+jh-1.)/24.*2.*pi-pi     ! Hour angle in radians
           sh=cc*COS(ha)+ss                       ! Sin of solar height angle
-c==============Calculating hydrostatic pressure (mb)
-        do j=2,nj
-          p(j)=p(j-1)-p(j-1)/t(j)*grav/rgas*deta/dedzt(j-1)
-          turbhr(j)=t(j)                         !  Store T for output
-        enddo
-c     Refresh ERA5 interpolation using UPDATED hydrostatic p(z).
-c================== Nudge towards temperature and winds at 850 hPa
-c      nplev=12
-
-c      here, read in an input file with defined pressure levels
-       hPa(12)=700.
-       hPa(11)=750.
-       hPa(10)=775.
-       hPa(9)=800.
-       hPa(8)=825.
-       hPa(7)=850.
-       hPa(6)=875.
-       hPa(5)=900.
-       hPa(4)=925.
-       hPa(3)=950.
-       hPa(2)=975.
-       hPa(1)=1000.
-c       nudge_above_bl=0.8
-c       nudge_justbelow_bl=0.5
-c       nudge_below_bl=0.2
-cccccc
-c      print *, "TRACK u:1",u(31)
-c     INTERPOLATE
-c     STEP 1: create a new array of Locations (shape 12)   
-      min_zm=ztop
-      max_zm=0.
-      do np=1,nplev
-       height_hPa=(((100.*hPa(np)/p0)**(1./5.257)-1.)   
-     1             *(t_hPa(np)))/0.0065 ! Use hypsometric formula to convert T850 to temperature at the nearest height level
-       if (t_hPa(np).le.0.) then
-         zm_at_p(np)=0.
-       else
-         zm_at_p(np)=abs(height_hPa)
-       endif
-ccc       Locations(np) = minloc(abs(zm-abs(height_hPa)),1)               ! Find the nearest height level that matches
-      enddo
-c     STEP 2: interpolate hPa forcing onto model z grid. ! zm increases
-c     with height (zm(1) = 0 metres), while hPa decreases (hPa(1) = 700)
-c - messy!!!
-      min_Loc=1 !counterintuitive, but need highest of all minima
-      max_Loc=nj ! "" ""
-      do jj=1,nj ! Loop over z levels, find which one each height is in
-        hloc = minloc(abs(hPa-p(jj)/100.),1) ! This is the closest
-        ! initialise to something reasonable, i.e. not 0. Never used in practice
-        u_Pa_to_z(jj)=u_hPa(hloc)
-        v_Pa_to_z(jj)=v_hPa(hloc)
-        t_Pa_to_z(jj)=t_hPa(hloc)
-        ! if (zm(jj).lt.40.) then !if close to surface, ignore
-        !   min_Loc = MAX(min_Loc,jj+1) ! +1 since this one is also bad
-        ! elseif ((p(jj)/100.).gt.(hPa(1))) then ! model level < lowest forcing
-        if ((p(jj)/100.).gt.(hPa(1))) then ! model level < lowest forcing
-          ! do not nudge
-          min_Loc = MAX(min_Loc,jj+1) ! +1 since this one is also bad
-        elseif (p(jj)/100..lt.hPa(12)) then
-          ! do not nudge
-          max_Loc = MIN(max_Loc,jj-1) !TODO shoulld this be jj-1?
-        elseif (p(jj)/100..gt.hPa(hloc)) then ! between hloc and hloc-1
-c         this is because height increases as j increases
-          if (hloc.gt.1) then
-           ! make sure that zm_at_p(hloc-1) is reasonable
-           !if (zm_at_p(hloc-1).gt.40.) then
-            zfrc_top=(p(jj)/100.-hPa(hloc-1))
-            zfrc = zfrc_top/(hPa(hloc)-hPa(hloc-1))
-            u_Pa_to_z(jj)=u_hPa(hloc-1)+zfrc*(u_hPa(hloc)-u_hPa(hloc-1))
-            v_Pa_to_z(jj)=v_hPa(hloc-1)+zfrc*(v_hPa(hloc)-v_hPa(hloc-1))
-            t_Pa_to_z(jj)=t_hPa(hloc-1)+zfrc*(t_hPa(hloc)-t_hPa(hloc-1))
-           !else
-           ! min_Loc = MAX(min_Loc,jj+1)
-           !endif
-          else
-            ! in this situation, we are closer to surface than input
-            ! data, so cannot interpolate
-            min_Loc = MAX(min_Loc,jj+1)
-          endif
-        elseif (p(jj)/100..le.hPa(hloc)) then
-          if (hloc.lt.nplev) then
-           zfrc=(p(jj)/100.-hPa(hloc))/(hPa(hloc+1)-hPa(hloc))
-           u_Pa_to_z(jj)=u_hPa(hloc)+zfrc*(u_hPa(hloc+1)-u_hPa(hloc))
-           v_Pa_to_z(jj)=v_hPa(hloc)+zfrc*(v_hPa(hloc+1)-v_hPa(hloc))
-           t_Pa_to_z(jj)=t_hPa(hloc)+zfrc*(t_hPa(hloc+1)-t_hPa(hloc))
-          else
-           ! in this situation, we are above input
-           ! data, so cannot interpolate
-           max_Loc = MIN(max_Loc,jj-1)
-          endif
-        endif
-      enddo
-
-c     For 800hPa case, only want to adjust where p is there. So set
-c     minLoc and maxLoc accordingly
-      if (nudge_level.gt.0) then
-        do jj=1,nj ! Loop over z levels, find which one each height is in
-          hloc = minloc(abs(hPa-p(jj)/100.),1) ! This is the closest
-          if (hPa(hloc) == nudge_level) then
-              min_Loc = jj
-              max_Loc = jj
-          endif
-        enddo
-      endif
-
-      if (blht_max.lt.0.) then
-          ! BLH missing: conservative fallback. Never prescribe an
-          ! exact ERA5 wind inside an undiagnosed boundary layer.
-          blht_nudge = zm(nj)
-      else
-          blht_nudge = blht_max
-      endif
-c     Temperature and U/V now use the SAME height-based smoothstep.
-c     The temperature relaxation coefficient is evaluated below,
-c     after determining the shared 200m / three-level width.
-CC MOVED TO END OF FUNCTION, 20261002      
-CC         t(jj) = t(jj) +nudge_fac*(t_Pa_to_z(jj)-t(jj)) ! Nudge towards ERA5 temperature data
-CC         u(jj) = u(jj) +nudge_fac*(u_Pa_to_z(jj)-u(jj)) ! Nudge towards ERA5 U_850 data
-CC         v(jj) = v(jj) +nudge_fac*(v_Pa_to_z(jj)-v(jj)) ! Nudge towards ERA5 V_850 data
-CC      enddo
-CC      print *, "TRACK u:2",u(31),u_Pa_to_z(31),max_Loc
-CC       ! Finally, for any z values above ERA5 inputs, set u and v to be
-CC       ! the last ERA5 values
-CC       do jj=max_Loc+1,nj
-CC            u(jj)=u_Pa_to_z(max_Loc)
-CC            v(jj)=v_Pa_to_z(max_Loc)
-CC            t(jj)=t_Pa_to_z(max_Loc)
-CC       enddo
-
-c     Use a transition of at least three model levels above BLH.
-c     This limits step-like forcing on a stretched vertical grid.
+c==============Hydrostatic pressure and common reference profile
+      call hydrostatic_profile(p0,zm,t,q,p)
+      hPa=(/1000.,975.,950.,925.,900.,875.,850.,825.,800.,
+     1      775.,750.,700./)
+      blht_nudge=blht_max
+      if (blht_nudge.lt.0.) blht_nudge=zm(nj)
+      h_used=blht_nudge
       j_bl=1
       do jj=1,nj
-         if (zm(jj).le.blht_nudge) j_bl=jj
+        if (zm(jj).le.blht_nudge) j_bl=jj
       enddo
       j_trans=min(nj,j_bl+3)
       wind_trans_width=max(wind_transition_m,
      1                     max(0.,zm(j_trans)-blht_nudge))
-c     Apply one cubic height-based transition to temperature and
-c     both wind components. Temperature rates vary smoothly between
-c     weak in-BL and stronger free-atmospheric relaxation. U and V
-c     continue to use the same wind alpha defined separately below.
-      nudge_fac(:)=0.
-      do jj=min_Loc,max_Loc
-         nudge_fac(jj)=era5_temperature_alpha(zm(jj),
-     1          blht_nudge,wind_trans_width,real(ds),
-     2          nudge_in_bl*3600.,nudge_above_bl*3600.,
-     3          p(jj)/100.)
+      width_used=wind_trans_width
+      rate_uv=0.
+      rate_t=0.
+      rate_q=0.
+      theta_ref=0.
+      du_nudge=0.
+      dv_nudge=0.
+      dt_nudge=0.
+      do jj=1,nj
+        p_h=p_ref(jj)/100.
+        u_Pa_to_z(jj)=era5_sample(p_h,hPa,u_hPa,-200.,200.)
+        v_Pa_to_z(jj)=era5_sample(p_h,hPa,v_hPa,-200.,200.)
+        t_Pa_to_z(jj)=era5_sample(p_h,hPa,t_hPa,150.,350.)
+c       Preserve weak nearest-level wind treatment below 1000 hPa.
+        if (p_h.gt.1000.) then
+          u_Pa_to_z(jj)=era5_sample(1000.,hPa,u_hPa,-200.,200.)
+          v_Pa_to_z(jj)=era5_sample(1000.,hPa,v_hPa,-200.,200.)
+        endif
+        if (jj.eq.1) cycle
+        if (nudge_level.gt.0) then
+          hloc=minloc(abs(hPa-p_h),dim=1)
+          if (hPa(hloc).ne.real(nudge_level)) cycle
+        endif
+        weight=smooth_bl_weight(zm(jj),blht_nudge,wind_trans_width)
+        rate=(1.-weight)/(3600.*nudge_in_bl)
+     1       +weight/(3600.*nudge_above_bl)
+        if (u_Pa_to_z(jj).gt.-9999. .and.
+     1      v_Pa_to_z(jj).gt.-9999.) then
+          rate_uv(jj)=rate
+          if (p_h.gt.1000.) rate_uv(jj)=1./(3600.*nudge_in_bl)
+        endif
+        if (t_Pa_to_z(jj).gt.0.) then
+          rate_t(jj)=rate
+          theta_ref(jj)=t_Pa_to_z(jj)*(p(1)/p(jj))**(rgas/cp)
+        endif
       enddo
-c     Dirichlet U,V at the top only if the top is inside ERA5's
-c     supplied 1000-700 hPa range and above the transition.
-      wind_fix_top=0
-      if (nudge_level.eq.0 .and. max_Loc.eq.nj) then
-         if ((p(nj)/100.).ge.700. .and.
-     1       (p(nj)/100.).le.1000. .and.
-     2       zm(nj).ge.blht_nudge+wind_trans_width) then
-            wind_fix_top=1
-         endif
+c     q2m constrains the closest interior atmospheric node, weakly.
+      if (nudge_q2m.eq.1 .and. ieee_is_finite(q2m_target)) then
+        if (q2m_target.ge.0. .and. q2m_target.lt.0.05) then
+          j2m=1+minloc(abs(zm(2:nj-1)-2.),dim=1)
+          rate_q(j2m)=1./(3600.*nudge_in_bl)
+        endif
       endif
+c     Independent ERA5 Dirichlet upper boundary conditions.
+      wind_fix_top=0
+      temp_fix_top=0
+      if (nudge_level.eq.0 .and. zm(nj).ge.
+     1    blht_nudge+wind_trans_width) then
+        if (rate_uv(nj).gt.0. .and. p_ref(nj).le.100000.)
+     1    wind_fix_top=1
+        if (rate_t(nj).gt.0.) temp_fix_top=1
+      endif
+c     Top boundary row is not an atmospheric tendency equation.
+      rate_uv(nj)=0.
+      rate_t(nj)=0.
 c==============Calculating boundary layer dynamics
 c---------Converting temperature to potential temperature
         do j=1,nj
@@ -451,9 +381,13 @@ c        CALL subsrf(u,v,theta,q,qi,dedzt,zm,zt,e,ep,kh,km,rif,rlmo,tl,
 c     1              tld,uw,vw,wt,wq,wqi,rifc,wlo,nj,nw)
 c---------Calculating finite difference matrix and lu decomposition
 
+        CALL sublkf(u,v,theta,q,qi,dudz,dvdz,dthdz,dedzt,zt,e,ep,
+     1              kh,km,rif,rlmo,tl,tld,uw,vw,wt,wq,wqi,rifc,
+     2              nj,nw)
         CALL coeffi(a,alfa,b,beta,c,d,e,ep,p,q,qi,theta,u,v,uw,vw,
      1       dedzm,dedzt,kh,km,tld,wa,ipvt,nj,nv,wind_fix_top,
-     2       u_Pa_to_z(nj),v_Pa_to_z(nj))
+     2       temp_fix_top,u_Pa_to_z,v_Pa_to_z,theta_ref,
+     3       rate_uv,rate_t,rate_q,q2m_target)
 
 c---------Solving tridiagonal equations
 c             psi(j,1) = u (j) mean velocity                           *
@@ -479,38 +413,23 @@ c---------Converting potential temperature to the temperature
           t(j)=theta(j)*(p(j)/p(1))**(rgas/cp)
  120    CONTINUE
 
-        CALL sublkf(u,v,theta,q,qi,dudz,dvdz,dthdz,dedzt,zt,e,ep,
-     1              kh,km,rif,rlmo,tl,tld,uw,vw,wt,wq,wqi,rifc,
-     2              nj,nw)
-
-          ustar=(uw(1)*uw(1)+vw(1)*vw(1))**.25
-          ustar_in = ustar
-          tstar=-wt(1)/ustar
-          qstar=-wq(1)/ustar
-          qistar=-wqi(1)/ustar
-          uw0=uw(1)
-          vw0=vw(1)
-          wt0=wt(1)
-          wq0=wq(1)
-          wqi0=wqi(1)
-c==============Calculating radiative heating rates hlw, hsw,
-c==============and surface fluxes dlw, dsw, sdir
-          q(1)=q(2)     ! surface air-q is made equal to first air-level
-          albedo1=albedo+.1*(1.-sh)   ! albedo is 10% higher for low sun
-c        CALL radia(p,q,t,tvis,hsw,hlw,fu,fd,su,sd,hu,hd,nj,
-c     1             s0c,sh,albedo1,cp,grav,sbc,semis,dlw,dsw,sdir)
-
-c---------Converting Rnet from T to potential temperature
-c	  do j=2,nj-1
-c            turbhr(j)=(t(j)-turbhr(j))/ds ! turbulent heating for output
-c            rnet(j)=hlw(j)+hsw(j)
-cc            rnet(j)=(p(1)/p(j))**(rgas/cp)*rnet(j)      ! used in COEFF
-c            t(j)=t(j)+ds*rnet(j)    ! add radiation heating to air temp
-c	  enddo
-c==============Calculating waterice cloud formation/sublimation
-          qi(1)=qi(2)
-        CALL swcond(p,q,qi,t,cp,latent,nj)
-
+c     Diagnose implicit relaxation before phase adjustment.
+      do j=2,nj-1
+        du_nudge(j)=rate_uv(j)*(u_Pa_to_z(j)-u(j))
+        dv_nudge(j)=rate_uv(j)*(v_Pa_to_z(j)-v(j))
+        dt_nudge(j)=rate_t(j)*(t_Pa_to_z(j)-t(j))
+      enddo
+      if (temp_fix_top.eq.1) then
+        call swcond(p,q,qi,t,cp,latent,nj-1)
+      else
+        call swcond(p,q,qi,t,cp,latent,nj)
+      endif
+      do j=1,nj
+        theta(j)=t(j)*(p(1)/p(j))**(rgas/cp)
+      enddo
+      CALL sublkf(u,v,theta,q,qi,dudz,dvdz,dthdz,dedzt,zt,e,ep,
+     1            kh,km,rif,rlmo,tl,tld,uw,vw,wt,wq,wqi,rifc,nj,nw)
+      albedo1=albedo+.1*(1.-sh)
 c==============Calculating ground energy fluxes
 c---------Computing short wave irradiation on slant ground
 c        CALL swisg(dsw,ha,rlat,sdec,sdir,sh,swi)
@@ -527,28 +446,6 @@ c         NEED TO DO SIMILAR WITH Sw AT SOME POINT
           lw_net = lw - sbc*semis*(t(1)**4)
           sw_net = (1.-albedo1)*sw
           gflux=lw_net+sw_net-h0-e0                  ! net surface energy flux
-
-c---------Calculating Boundary-Layer Height
-c     Use the same 5% stress diagnostic before and after the solve.
-      blht=stress_bl_height(zt,uw,vw)
-
-c       HCRadd alternative definition of blht,Richardson number>0.25
-c       Testing with 0.15 first, since value doesn't seem to exceed that
-        rif_blht=0.
-c       cheating and using rif_frac to get maximum in loop first 
-c       just for printiing!
-        rif_frac=0.
-        do j=2,nj
-          rif_frac=MAX(rif_frac,rif(j))
-        enddo
-        do j=2,nj
-          IF( (rif(j).ge.0.2).and.(rif(j-1).lt.0.2) ) THEN
-            rif_frac=(0.2-rif(j-1))/(rif(j)-rif(j-1))
-            rif_blht=zm(j-1)+rif_frac*(zm(j)-zm(j-1))
-            GOTO 203
-          ENDIF
-        enddo
- 203    CONTINUE
 
         if ((sit + snt).eq.0.) then
           t(1) = sst ! 271.15
@@ -586,42 +483,30 @@ c              print *, "Tsurf af ",Tsurf_tmp
           endif
         endif
 
-CCCC POST-SOLVER ERA5 CORRECTION
-c     Temperature uses the same cubic transition as wind, but with
-c     independently configured in-BL and above-BL time scales.
-      do jj=min_Loc,max_Loc
-         t(jj)=t(jj)+nudge_fac(jj)*(t_Pa_to_z(jj)-t(jj))
+c     Final diagnostics after skin thermodynamics. h0/e0/gflux
+c     retain the fluxes used over this step. No post-solve nudging.
+      q(1)=surface_qsat(p0,t(1),sit+snt)
+      qi(1)=0.
+      call hydrostatic_profile(p0,zm,t,q,p)
+      do j=1,nj
+        theta(j)=t(j)*(p(1)/p(j))**(rgas/cp)
       enddo
-c     Wind: same relaxation times as temperature. Use the same
-c     cubic height transition, weak in BL and stronger aloft.
-c     Exact U/V at the solver top remain a boundary condition.
-c     The prescribed surface momentum boundary jj=1 is unchanged.
-      if (nudge_level.eq.0) then
-         do jj=2,nj
-            wind_alpha=era5_wind_alpha(zm(jj),blht_nudge,
-     1        wind_trans_width,real(ds),
-     2        nudge_in_bl*3600.,nudge_above_bl*3600.,
-     3        p(jj)/100.)
-            u(jj)=u(jj)+wind_alpha*(u_Pa_to_z(jj)-u(jj))
-            v(jj)=v(jj)+wind_alpha*(v_Pa_to_z(jj)-v(jj))
-         enddo
-      else
-c        Preserve single-level nudging diagnostic functionality.
-         do jj=min_Loc,max_Loc
-            u(jj)=u(jj)+nudge_fac(jj)*(u_Pa_to_z(jj)-u(jj))
-            v(jj)=v(jj)+nudge_fac(jj)*(v_Pa_to_z(jj)-v(jj))
-         enddo
-      endif
-       ! Finally, for any z values above ERA5 inputs, set u and v to be
-       ! the last ERA5 values
-c       do jj=max_Loc+1,nj
-c            u(jj)=u_Pa_to_z(max_Loc)
-c            v(jj)=v_Pa_to_z(max_Loc)
-c            t(jj)=t_Pa_to_z(max_Loc)
-c       enddo
-CCCCCCCCCCCCCCCCCCCCCC
-
-       betag=grav/t(1)
+      betag=grav/t(1)
+      CALL sublkf(u,v,theta,q,qi,dudz,dvdz,dthdz,dedzt,zt,e,ep,
+     1            kh,km,rif,rlmo,tl,tld,uw,vw,wt,wq,wqi,rifc,nj,nw)
+      ustar=(uw(1)**2+vw(1)**2)**.25
+      ustar_in=ustar
+      tstar=-wt(1)/max(ustar,1.e-6)
+      qstar=-wq(1)/max(ustar,1.e-6)
+      qistar=-wqi(1)/max(ustar,1.e-6)
+      uw0=uw(1)
+      vw0=vw(1)
+      wt0=wt(1)
+      wq0=wq(1)
+      wqi0=wqi(1)
+      blht=stress_bl_height(zt,uw,vw)
+      rif_blht=bulk_ri_height(zm,theta,q,u,v)
+      tke_blht=tke_height(zt,e)
 
 c++++++++++++++ Calculating dust dynamics
 c      CALL Dust(ir,nj,ustar,zm,ttd,tvis,Conc1,Km,t,taur

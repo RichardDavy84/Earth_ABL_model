@@ -160,7 +160,7 @@ PROGRAM ABL
   REAL :: area_conc, area_conc_ow
   INTEGER :: do_merge_columns, do_tiling, merge_seconds, do_si_coupling, use_d2m, do_si_ics, nudge_q2m, nudge_level, read_sst
   REAL :: nudge_above_bl, nudge_in_bl, fac_perc_per_min, fac_to_increment
-  REAL :: wind_tau_bl_hours, wind_transition_m, blht_raw
+  REAL :: wind_transition_m, blht_raw
   REAL :: ug_ref_offset_m, ug_column, vg_column
   REAL :: ug_p_ref, ug_z_ref, proxy_w, proxy_sum_w
   INTEGER :: ug_proxy_status
@@ -209,13 +209,12 @@ PROGRAM ABL
   namelist /seaice_info/ ni, do_si_coupling, do_si_ics, seaice_ics_dir, si_ics_ftype, read_sst 
   namelist /forcing_info/ forcing_dir, repeat_forcing, use_d2m, nudge_q2m, nudge_level, &
           nudge_above_bl, nudge_in_bl, nudge_grad, &
-          wind_tau_bl_hours, wind_transition_m, ug_ref_offset_m
+          wind_transition_m, ug_ref_offset_m
   namelist /constants_info/ ztop, rlb, ct_atmos, const_ct_ice, const_z0, &
           const_sic_init, const_sit_init, const_snt_init, const_albedo, const_semis
   namelist /debug_info/ print_out
 
   ! Defaults retain compatibility with setup_info files without the new keys.
-  wind_tau_bl_hours = 5.0
   wind_transition_m = 200.0
   ug_ref_offset_m = 200.0
   open(unit=10, file='setup_info.nml', status='old')
@@ -237,9 +236,9 @@ PROGRAM ABL
   read(10, nml=debug_info)
 
   close(10)
-  if (wind_tau_bl_hours.le.0. .or. wind_transition_m.le.0. .or. &
-      ug_ref_offset_m.le.0.) &
-    stop 'Wind relaxation time, transition width and UG offset must be positive'
+  if (nudge_above_bl.le.0. .or. nudge_in_bl.le.0. .or. &
+      wind_transition_m.le.0. .or. ug_ref_offset_m.le.0.) &
+    stop 'Relaxation times, transition width and UG offset must be positive'
 
   ! Initialization parameters (for compatibility with REAL*8 in function)
   !REAL(KIND=dbl) :: u_in, v_in, p_in, q_in, t_in
@@ -1678,7 +1677,7 @@ PROGRAM ABL
                   dedzs(m,n,:,n_si),tsoil(m,n,:,n_si),zsoil(m,n,:,n_si),dzeta(m,n,n_si),         &    ! for "soil" temperatures
                   ct_ice(m,n,n_si), &
                   do_si_coupling, nudge_level, nudge_above_bl, nudge_in_bl, nudge_grad, &
-                  wind_tau_bl_hours, wind_transition_m, & 
+                  wind_transition_m, &
                   gflux(m,n,n_si), lw_net(m,n,n_si), sw_net(m,n,n_si), h0(m,n,n_si), e0(m,n,n_si), &
                   u_era_tile(:,n_si), v_era_tile(:,n_si))
 !$OMP END CRITICAL(ABL_PHYSICS_STATE)

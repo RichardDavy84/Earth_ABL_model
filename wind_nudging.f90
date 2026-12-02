@@ -1,4 +1,4 @@
-! Wind nudging independent of the temperature relaxation formulation.
+! ERA5 wind and temperature share the same height-dependent relaxation.
 ! ERA5 pressure levels available in this model are 1000--700 hPa.
 module wind_nudging
   implicit none
@@ -22,44 +22,43 @@ contains
     endif
   end function smooth_bl_weight
 
-  ! Temperature is always relaxed at a FINITE rate: weak in the BL,
-  ! stronger aloft. Blend rates (1/tau), not time scales, then apply
-  ! the exact exponential step for arbitrary positive dt.
-  pure real function era5_temperature_alpha(z,h_bl,width,dt, &
-                                            tau_in,tau_above,p_hpa) &
-                                            result(alpha)
-    real, intent(in) :: z,h_bl,width,dt,tau_in,tau_above,p_hpa
+  ! Shared finite-rate cubic relaxation coefficient, used identically
+  ! for U, V, and temperature on ERA5-covered levels. Blend the inverse
+  ! timescales, not the timescales, and integrate exactly over dt.
+  pure real function bl_relaxation_alpha(z,h_bl,width,dt, &
+                                        tau_in,tau_above) result(alpha)
+    real, intent(in) :: z,h_bl,width,dt,tau_in,tau_above
     real :: w, rate
-    ! Avoid extrapolating temperature beyond available ERA5 levels.
-    if (p_hpa < 700.0 .or. p_hpa > 1000.0) then
-      alpha = 0.0
-      return
-    endif
     w = smooth_bl_weight(z,h_bl,width)
     rate = (1.0-w)/max(tau_in,tiny(tau_in)) + &
            w/max(tau_above,tiny(tau_above))
     alpha = 1.0 - exp(-max(dt,0.0)*rate)
+  end function bl_relaxation_alpha
+
+  pure real function era5_temperature_alpha(z,h_bl,width,dt, &
+                                            tau_in,tau_above,p_hpa) &
+                                            result(alpha)
+    real, intent(in) :: z,h_bl,width,dt,tau_in,tau_above,p_hpa
+    ! Do not extrapolate ERA5 temperature below 1000 or above 700 hPa.
+    if (p_hpa < 700.0 .or. p_hpa > 1000.0) then
+      alpha = 0.0
+    else
+      alpha = bl_relaxation_alpha(z,h_bl,width,dt,tau_in,tau_above)
+    endif
   end function era5_temperature_alpha
 
-  pure real function era5_wind_alpha(z, h_bl, width, dt, tau, p_hpa) result(alpha)
-    real, intent(in) :: z, h_bl, width, dt, tau, p_hpa
-    real :: alpha_bl, w
-
-    ! Above 700 hPa we have no supplied reference wind. Do not invent one.
+  pure real function era5_wind_alpha(z,h_bl,width,dt, &
+                                     tau_in,tau_above,p_hpa) result(alpha)
+    real, intent(in) :: z,h_bl,width,dt,tau_in,tau_above,p_hpa
     if (p_hpa < 700.0) then
+      ! No ERA5 wind reference available above the 700 hPa input.
       alpha = 0.0
-      return
-    endif
-
-    alpha_bl = 1.0 - exp(-dt / max(tau, tiny(tau)))
-
-    ! Below 1000 hPa coverage, the nearest available 1000 hPa wind
-    ! may be used for WEAK nudging only, never as an exact constraint.
-    if (p_hpa > 1000.0 .or. z <= h_bl) then
-      alpha = alpha_bl
+    elseif (p_hpa > 1000.0) then
+      ! Preserve prior below-1000-hPa behaviour: weakly relax to the
+      ! nearest 1000 hPa wind, never strongly constrain it.
+      alpha = 1.0 - exp(-max(dt,0.0)/max(tau_in,tiny(tau_in)))
     else
-      w = smooth_bl_weight(z,h_bl,width)
-      alpha = alpha_bl + (1.0 - alpha_bl)*w
+      alpha = bl_relaxation_alpha(z,h_bl,width,dt,tau_in,tau_above)
     endif
   end function era5_wind_alpha
 

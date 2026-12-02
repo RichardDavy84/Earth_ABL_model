@@ -2,7 +2,7 @@ program test_wind_nudging
   use wind_nudging, only: era5_wind_alpha,bl_relative_ugvg, &
                            smooth_bl_weight,era5_temperature_alpha, &
                            canonical_tile_fractions,max_active_bl,stress_bl_height, &
-                           bl_transition_width,era5_sample,hydrostatic_profile
+                           bl_transition_width,era5_sample,hydrostatic_profile,bulk_ri_height
   implicit none
   real :: weak, mid, strong, t_weak, t_strong, t_mid, t_step
   real :: zsample
@@ -176,6 +176,17 @@ program test_wind_nudging
   call expect(era5_sample(980.,[1000.,975.],[0.,-9999.],-100.,100.),-9999.)
   call hydrostatic_profile(100000.,[0.,100.,200.],[270.,270.,270.],[0.,0.,0.],p_pa)
   if (abs(p_pa(3)-100000.*exp(-9.81*200./(287.*270.)))>2.) error stop "Hydrostatic profile"
+  ! Default bulk Ri diagnostic: neutral/unstable profiles reach top.
+  call expect(bulk_ri_height([0.,10.,110.],[260.,260.,260.], &
+              [0.,0.,0.],[0.,1.,4.],[0.,0.,0.]),110.)
+  call expect(bulk_ri_height([0.,10.,110.],[260.,260.,259.], &
+              [0.,0.,0.],[0.,1.,4.],[0.,0.,0.]),110.)
+  ! Linear interpolation of the first critical-Ri crossing.
+  call expect(bulk_ri_height([0.,10.,110.],[300.,300.,315.], &
+              [0.,0.,0.],[0.,1.,11.],[0.,0.,0.]), &
+              10.+100.*0.25/(9.807/300.*15.*100./100.))
+  call expect(bulk_ri_height([0.,10.,110.],[260.,-9999.,260.], &
+              [0.,0.,0.],[0.,1.,4.],[0.,0.,0.]),-1.)
   print *, "PASS: ERA5 relaxation, proxy, tile fraction, BL height and interpolation tests"
 contains
   subroutine expect(actual, expected)

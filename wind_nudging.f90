@@ -67,23 +67,43 @@ contains
     enddo
   end subroutine hydrostatic_profile
 
-  ! Uncapped bulk Ri relative to first atmospheric node.
+  ! Default BL diagnostic: first upward crossing of bulk Ri=0.25.
+  ! Reference the lowest atmospheric node, not the physical skin.
+  ! Use virtual potential temperature and wind-vector differences.
+  ! A 0.1 m/s velocity-difference floor avoids singular calm shear.
+  ! No crossing means the BL may extend to the model top; invalid
+  ! profiles return -1 and trigger conservative weak nudging.
   pure real function bulk_ri_height(z,theta,q,u,v) result(h)
+    use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
     real,intent(in)::z(:),theta(:),q(:),u(:),v(:)
+    real,parameter::ri_crit=0.25, shear_floor_sq=0.01
     real :: base,ri,previous,thv
-    integer :: k
+    integer :: k,n
     h=-1.
+    n=size(z)
+    if (n<3) return
+    if (size(theta)/=n .or. size(q)/=n .or. size(u)/=n .or. size(v)/=n) return
+    if (.not.all(ieee_is_finite(z(2:n)))) return
+    if (.not.all(ieee_is_finite(theta(2:n)))) return
+    if (.not.all(ieee_is_finite(q(2:n)))) return
+    if (.not.all(ieee_is_finite(u(2:n)))) return
+    if (.not.all(ieee_is_finite(v(2:n)))) return
+    if (any(z(3:n)<=z(2:n-1))) return
+    if (any(theta(2:n)<=0.) .or. any(q(2:n)<0.)) return
     base=theta(2)*(1.+0.608*q(2))
     previous=0.
-    do k=3,size(z)
+    do k=3,n
       thv=theta(k)*(1.+0.608*q(k))
-      ri=9.807/base*(thv-base)*(z(k)-z(2))/max(0.01,(u(k)-u(2))**2+(v(k)-v(2))**2)
-      if (previous<0.25 .and. ri>=0.25) then
-        h=z(k-1)+(z(k)-z(k-1))*(0.25-previous)/(ri-previous)
+      ri=9.807/base*(thv-base)*(z(k)-z(2))/ &
+         max(shear_floor_sq,(u(k)-u(2))**2+(v(k)-v(2))**2)
+      if (.not.ieee_is_finite(ri)) return
+      if (previous<ri_crit .and. ri>=ri_crit) then
+        h=z(k-1)+(z(k)-z(k-1))*(ri_crit-previous)/(ri-previous)
         return
       endif
       previous=ri
     enddo
+    h=z(n)
   end function bulk_ri_height
 
   ! TKE depth: first 5% crossing of reference lowest-level TKE.

@@ -73,7 +73,7 @@ C     3 wqi0, wt0
      1 betam, betah, gammam, gammah,alpha, betag, ds, fc, grav,
      2 rl0, vk, zero, qistar, qstar, tstar, uw0, vw0, wq0,
      3 wqi0, wt0, ug, vg, z0
-      use wind_nudging, only: stress_bl_height,smooth_bl_weight,
+      use wind_nudging, only: smooth_bl_weight,
      1          era5_sample,hydrostatic_profile,bulk_ri_height,
      2          tke_height,bl_transition_width
       use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
@@ -278,9 +278,8 @@ c---------Initialization array used in solving matrix
 
         !tg=theta(nj) commented out as doesn't seem to be used
 
-c---------Calculating Boundary-Layer Height
-c     Use the same 5% stress diagnostic before and after the solve.
-      blht=stress_bl_height(zt,uw,vw)
+c     The BL height controlling forcing was diagnosed in the driver
+c     from the previous step. Diagnose bulk Ri after this solve.
 
 c---------Calculate celestial mechanics for the current solar day
         ar=2*pi*(jd+311)/365          ! Model begins 9th November, Pielke 1984 p211
@@ -499,8 +498,10 @@ c     retain the fluxes used over this step. No post-solve nudging.
       wt0=wt(1)
       wq0=wq(1)
       wqi0=wqi(1)
-      blht=stress_bl_height(zt,uw,vw)
-      rif_blht=bulk_ri_height(zm,theta,q,u,v)
+c     Bulk Richardson depth is now the primary BL height.
+      blht=bulk_ri_height(zm,theta,q,u,v)
+c     Retain rif_blht as a compatibility alias of the primary depth.
+      rif_blht=blht
       tke_blht=tke_height(zt,e)
 
 c++++++++++++++ Calculating dust dynamics

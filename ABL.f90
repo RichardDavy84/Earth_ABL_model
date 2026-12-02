@@ -29,7 +29,7 @@ PROGRAM ABL
   use mod_io
   use physics_vars, only: ztop, rlb, ct_atmos
   use wind_nudging, only: bl_relative_ugvg, canonical_tile_fractions, max_active_bl, &
-      era5_sample, hydrostatic_profile
+      era5_sample, hydrostatic_profile, stress_bl_height
 
   !-------------! Inputs needed are:
   !.  albedo - Surface albedo
@@ -186,6 +186,9 @@ PROGRAM ABL
   REAL, ALLOCATABLE :: du_out(:,:,:), dv_out(:,:,:), dt_out(:,:,:)
   REAL, ALLOCATABLE :: bl_used(:,:), trans_used(:,:), tke_bl_out(:,:)
   REAL, ALLOCATABLE :: tke_bl_tile(:)
+  REAL, ALLOCATABLE :: stress_bl_out(:,:)
+  REAL :: stress_bl_tile
+  LOGICAL :: stress_bl_valid
   REAL, PARAMETER :: blht_decay_seconds = 300.0
   INTEGER :: nudge_grad
   INTEGER :: print_out
@@ -371,10 +374,10 @@ PROGRAM ABL
 
   ALLOCATE(u_Pa_to_z(mgr,ngr,nj))
   ALLOCATE(v_Pa_to_z,t_era_out,rate_uv_out,rate_t_out,du_out,dv_out,dt_out,mold=u_Pa_to_z)
-  ALLOCATE(bl_used,trans_used,tke_bl_out,mold=ustar)
+  ALLOCATE(bl_used,trans_used,tke_bl_out,stress_bl_out,mold=ustar)
   t_era_out=-9999.; rate_uv_out=0.; rate_t_out=0.
   du_out=0.; dv_out=0.; dt_out=0.
-  bl_used=-9999.; trans_used=-9999.; tke_bl_out=-9999.
+  bl_used=-9999.; trans_used=-9999.; tke_bl_out=-9999.; stress_bl_out=-9999.
 
   ALLOCATE(dedzs(mgr,ngr,ni,ncat))
   ALLOCATE(tsoil,zsoil,mold=dedzs)
@@ -1126,7 +1129,7 @@ PROGRAM ABL
   call srfv_all%add_var("kh",units="m2 s-1")
 ! call srfv_all%add_var("1/LO")
   call srfv_all%add_var("T0",units="K")
-  call srfv_all%add_var("blht",units="m")
+  call srfv_all%add_var("blht",units="m",long_name="Area mean bulk Richardson BL height (Ri=0.25)")
   call srfv_all%add_var("blht_nudge",long_name="BL threshold actually used in current solve",units="m")
   call srfv_all%add_var("blht_next",long_name="Filtered BL threshold for next solve",units="m")
   call srfv_all%add_var("transition_width",units="m")
@@ -1143,7 +1146,8 @@ PROGRAM ABL
           call srfv_all%add_var("blht_col3",units="m")
       endif
   endif
-  call srfv_all%add_var("rif_blht",units="m")
+  call srfv_all%add_var("rif_blht",units="m",long_name="Compatibility alias of blht (bulk Ri=0.25)")
+  call srfv_all%add_var("blht_stress",units="m",long_name="Area mean 5 percent stress BL height",missing_value=-9999.)
 !  print *, "Initialised srfv "
 
   call Turb%init('Turb.nc', mgr, ngr, mask, rlon, rlat, zt=zt)
@@ -1347,7 +1351,7 @@ PROGRAM ABL
 !$OMP& PRIVATE(tint, sdlw, sdsw, q2m) &
 !$OMP& PRIVATE(u_sum_cat, v_sum_cat, t_sum_cat, q_sum_cat, qi_sum_cat, e_sum_cat, ep_sum_cat) &
 !$OMP& PRIVATE(uw_sum_cat, vw_sum_cat, km_sum_cat, kh_sum_cat, ustar_sum_cat, p_sum_cat) &
-!$OMP& PRIVATE(tld_sum_cat, blht_sum_cat, rif_blht_sum_cat) &
+!$OMP& PRIVATE(tld_sum_cat, blht_sum_cat, rif_blht_sum_cat, stress_bl_tile, stress_bl_valid) &
 !$OMP& PRIVATE(u_era_tile, v_era_tile, blht_raw, p_proxy) &
 !$OMP& PRIVATE(t_era_tile, rate_uv_tile, rate_t_tile, du_tile, dv_tile, dt_tile, tke_bl_tile, ps_forcing) &
 !$OMP& PRIVATE(ug_column, vg_column, ug_p_ref, ug_z_ref) &
@@ -1896,6 +1900,8 @@ PROGRAM ABL
             tld_sum_cat(:) = 0
             blht_sum_cat = 0
             rif_blht_sum_cat = 0
+            stress_bl_out(m,n)=0.
+            stress_bl_valid=.true.
 
             ! Refresh after any interactive melting changed the areas.
             call canonical_tile_fractions(sic(m,n,:),do_tiling.ne.0,tile_fraction,fractions_ok)
@@ -1919,6 +1925,12 @@ PROGRAM ABL
               dv_out(m,n,:)=dv_out(m,n,:)+area_conc*dv_tile(:,n_si)
               dt_out(m,n,:)=dt_out(m,n,:)+area_conc*dt_tile(:,n_si)
               tke_bl_out(m,n)=tke_bl_out(m,n)+area_conc*tke_bl_tile(n_si)
+              stress_bl_tile=stress_bl_height(zt,uw_each_cat(m,n,:,n_si),vw_each_cat(m,n,:,n_si))
+              if (stress_bl_tile<0.) then
+                stress_bl_valid=.false.
+              else
+                stress_bl_out(m,n)=stress_bl_out(m,n)+area_conc*stress_bl_tile
+              endif
               t_sum_cat = t_sum_cat + t_each_cat(m,n,:,n_si)*area_conc
               q_sum_cat = q_sum_cat + q_each_cat(m,n,:,n_si)*area_conc
               qi_sum_cat = qi_sum_cat + qi_each_cat(m,n,:,n_si)*area_conc
@@ -1941,6 +1953,8 @@ PROGRAM ABL
             enddo
       
             ! Use exactly the same areas as the pressure and output means.
+            if (.not.stress_bl_valid) stress_bl_out(m,n)=-9999.
+            ! Primary BL height is bulk Ri; stress/TKE are diagnostic only.
             blht_raw=max_active_bl(tile_fraction,blht_each_cat(m,n,:))
             if (blht_raw.ge.0.) then
               if (blht_max(m,n).gt.0.) then
@@ -2024,6 +2038,7 @@ PROGRAM ABL
               endif
           endif
           call srfv_all%append_var("rif_blht", rif_blht)
+          call srfv_all%append_var("blht_stress", stress_bl_out)
 
           call srfv_balance%append_time(time)
           call srfv_balance%append_var("gflux1",gflux(:,:,1))

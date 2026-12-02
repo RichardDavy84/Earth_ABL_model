@@ -10,9 +10,14 @@ Experimental branch based on 0dcf02e. Rebuild before use.
   saturation humidity and weak q2m relaxation at the nearest interior
   node. Initial humidity uses an RH estimate, not 3-D ERA5 humidity.
 * Continuously varying cubic transition width, instantaneous BL-height
-  increases and existing five-minute decay for decreases. Missing stress
-  crossing is treated as reaching the top; invalid active diagnosis
-  triggers weak forcing. Separate bulk Ri and TKE height diagnostics.
+  increases and existing five-minute decay for decreases. The primary
+  BL definition is now the first upward crossing of bulk Ri=0.25,
+  relative to the lowest atmospheric node, with virtual potential
+  temperature and a 0.1 m/s wind-difference floor. No crossing means
+  model-top BL depth; invalid active profiles trigger weak forcing.
+  The maximum active bulk Ri height controls both nudging and UG/VG.
+  blht and blht_col* now report bulk Ri depths; rif_blht is an alias.
+  blht_stress (5% stress) and blht_tke remain comparison diagnostics.
 * Recompute turbulence after atmospheric/skin updates. Surface heat flux
   output is the flux used for that step; final turbulence describes the
   final state. Report actual implicit nudging rates/tendencies and

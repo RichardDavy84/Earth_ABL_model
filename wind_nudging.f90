@@ -8,7 +8,7 @@ module wind_nudging
   public :: canonical_tile_fractions, max_active_bl, stress_bl_height
   public :: era5_sample, hydrostatic_profile, bulk_ri_height, tke_height
   public :: bl_transition_width, wind_constraint_weight, blend_constraint_row
-  public :: era5_reference_pressure, wind_relaxation_rate
+  public :: era5_reference_pressure, wind_relaxation_rate, era5_wind_target
   ! Wind-specific times: stronger than the original five-hour BL
   ! relaxation, but still twelve times weaker than the free air.
   real, parameter, public :: wind_tau_in_seconds=3600., wind_tau_above_seconds=300.
@@ -80,12 +80,13 @@ contains
     m=1
     pn(1)=ps
     zn(1)=0.
+    tn(1)=-9999.
     do k=1,size(levels)
       if (.not.ieee_is_finite(levels(k))) cycle
       if (.not.ieee_is_finite(temp(k))) cycle
       if (temp(k)<150. .or. temp(k)>350. .or. levels(k)<=0.) cycle
       if (levels(k)*100.>ps) cycle
-      if (m==1) tn(1)=temp(k)
+      if (tn(1)<0.) tn(1)=temp(k)
       if (levels(k)*100.>=pn(m)) cycle
       pn(m+1)=levels(k)*100.
       tn(m+1)=temp(k)
@@ -111,6 +112,32 @@ contains
     enddo
     ok=all(ieee_is_finite(p)).and.all(p>0.)
   end subroutine era5_reference_pressure
+
+  ! Never interpolate from a pressure level below the ERA5 surface.
+  ! In the uncovered lowest layer use the first above-ground level
+  ! as a weak wind target, but never bridge missing data aloft.
+  pure subroutine era5_wind_target(p_hpa,ps_hpa,levels,values,target,lowest_layer)
+    real,intent(in)::p_hpa,ps_hpa,levels(:),values(:)
+    real,intent(out)::target
+    logical,intent(out)::lowest_layer
+    real::masked(size(values))
+    integer::k
+    target=-9999.
+    lowest_layer=.false.
+    if (size(values)/=size(levels)) return
+    masked=values
+    where(levels>ps_hpa) masked=-9999.
+    do k=1,size(levels)
+      if (levels(k)>ps_hpa) cycle
+      if (p_hpa>levels(k)) then
+        lowest_layer=.true.
+        target=era5_sample(levels(k),levels,masked,-200.,200.)
+      else
+        target=era5_sample(p_hpa,levels,masked,-200.,200.)
+      endif
+      return
+    enddo
+  end subroutine era5_wind_target
 
   pure real function wind_relaxation_rate(z,h,width,p_hpa) result(rate)
     real,intent(in)::z,h,width,p_hpa

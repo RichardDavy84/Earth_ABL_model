@@ -77,7 +77,8 @@ C     3 wqi0, wt0
       use wind_nudging, only: smooth_bl_weight,
      1          era5_sample,hydrostatic_profile,bulk_ri_height,
      2          tke_height,bl_transition_width,wind_constraint_weight,
-     3          wind_relaxation_rate
+     3          wind_relaxation_rate,era5_wind_target,
+     4          wind_tau_in_seconds
       use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
 
       IMPLICIT none
@@ -137,6 +138,8 @@ c      REAL*8 u_in,v_in
       REAL rate_uv(nj),rate_t(nj),rate_q(nj),theta_ref(nj)
       REAL wind_constraint(nj),diff_u,diff_v
       REAL rate_v(nj),constraint_v(nj),wind_rate
+      REAL t_ref_levels(nplev)
+      LOGICAL lowest_u,lowest_v
       REAL du_nudge(nj),dv_nudge(nj),dt_nudge(nj)
       REAL q2m_target,h_used,width_used,tke_blht,weight,rate,p_h
       REAL surface_qsat
@@ -322,16 +325,15 @@ c==============Hydrostatic pressure and common reference profile
       du_nudge=0.
       dv_nudge=0.
       dt_nudge=0.
+      t_ref_levels=t_hPa
+      where(hPa.gt.p_ref(1)/100.) t_ref_levels=-9999.
       do jj=1,nj
         p_h=p_ref(jj)/100.
-        u_Pa_to_z(jj)=era5_sample(p_h,hPa,u_hPa,-200.,200.)
-        v_Pa_to_z(jj)=era5_sample(p_h,hPa,v_hPa,-200.,200.)
-        t_Pa_to_z(jj)=era5_sample(p_h,hPa,t_hPa,150.,350.)
-c       Preserve weak nearest-level wind treatment below 1000 hPa.
-        if (p_h.gt.1000.) then
-          u_Pa_to_z(jj)=era5_sample(1000.,hPa,u_hPa,-200.,200.)
-          v_Pa_to_z(jj)=era5_sample(1000.,hPa,v_hPa,-200.,200.)
-        endif
+        call era5_wind_target(p_h,p_ref(1)/100.,hPa,u_hPa,
+     1                      u_Pa_to_z(jj),lowest_u)
+        call era5_wind_target(p_h,p_ref(1)/100.,hPa,v_hPa,
+     1                      v_Pa_to_z(jj),lowest_v)
+        t_Pa_to_z(jj)=era5_sample(p_h,hPa,t_ref_levels,150.,350.)
         if (jj.eq.1) cycle
         if (nudge_level.gt.0) then
           hloc=minloc(abs(hPa-p_h),dim=1)
@@ -344,13 +346,17 @@ c       Preserve weak nearest-level wind treatment below 1000 hPa.
      1                                 wind_trans_width,p_h)
         if (u_Pa_to_z(jj).gt.-9999.) then
           rate_uv(jj)=wind_rate
-          if (nudge_level.eq.0) wind_constraint(jj)=
+          if (lowest_u) rate_uv(jj)=1./wind_tau_in_seconds
+          if (nudge_level.eq.0.and..not.lowest_u)
+     1       wind_constraint(jj)=
      1      wind_constraint_weight(zm(jj),blht_nudge,
      2                             wind_trans_width,p_h)
         endif
         if (v_Pa_to_z(jj).gt.-9999.) then
           rate_v(jj)=wind_rate
-          if (nudge_level.eq.0) constraint_v(jj)=
+          if (lowest_v) rate_v(jj)=1./wind_tau_in_seconds
+          if (nudge_level.eq.0.and..not.lowest_v)
+     1       constraint_v(jj)=
      1      wind_constraint_weight(zm(jj),blht_nudge,
      2                             wind_trans_width,p_h)
         endif

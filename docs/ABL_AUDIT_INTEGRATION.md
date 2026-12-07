@@ -119,3 +119,8 @@ The strong within-BL wind relaxation may suppress real surface-driven
 wind anomalies, so compare surface fluxes and the wind tendency budget.
 No changes to BL definition or surface physics. Full compile and
 Heather's forcing run remain necessary.
+
+Pressure levels beneath the ERA5 surface are also masked before U/V/T
+interpolation. In the uncovered lowest atmospheric layer, each valid
+wind component uses its first above-ground pressure level with the
+in-BL rate only; missing targets aloft are not filled.

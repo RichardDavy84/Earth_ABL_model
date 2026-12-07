@@ -4,7 +4,7 @@ program test_wind_nudging
                            canonical_tile_fractions,max_active_bl,stress_bl_height, &
                            bl_transition_width,era5_sample,hydrostatic_profile,bulk_ri_height, &
                            wind_constraint_weight,blend_constraint_row,era5_reference_pressure, &
-                           wind_relaxation_rate,wind_tau_in_seconds,wind_tau_above_seconds
+                           wind_relaxation_rate,wind_tau_in_seconds,wind_tau_above_seconds,era5_wind_target
   implicit none
   real :: weak, mid, strong, t_weak, t_strong, t_mid, t_step
   real :: zsample
@@ -13,7 +13,8 @@ program test_wind_nudging
   integer :: k, status
   real :: frac(3), frac1(1), zt_test(5), uw_test(5), vw_test(5)
   logical :: ok
-  real :: rowlo(2),rowdiag(2),rowhi(2),rhs, pref_test(4)
+  real :: rowlo(2),rowdiag(2),rowhi(2),rhs, pref_test(4), sample_wind
+  logical :: lowest
   weak = 1.0 - exp(-10.0 / (5.0 * 3600.0))
   strong = 1.0 - exp(-10.0 / (1.5 * 3600.0))
   mid = 1.0 - exp(-10.0 * &
@@ -222,6 +223,15 @@ program test_wind_nudging
   call expect(wind_relaxation_rate(1300.,1000.,200.,900.),1./wind_tau_above_seconds)
   call expect(wind_relaxation_rate(1300.,1000.,200.,1001.),1./wind_tau_in_seconds)
   call expect(wind_relaxation_rate(1300.,1000.,200.,699.),0.)
+  ! When surface pressure is 990 hPa, 1000 hPa is below ground.
+  call era5_wind_target(985.,990.,[1000.,975.,950.],[99.,2.,4.],sample_wind,lowest)
+  if (.not.lowest) error stop 'Expected weak lowest-layer fallback'
+  call expect(sample_wind,2.)
+  call era5_wind_target(960.,990.,[1000.,975.,950.],[99.,2.,4.],sample_wind,lowest)
+  if (lowest) error stop 'Unexpected lowest-layer fallback aloft'
+  call expect(sample_wind,3.2)
+  call era5_wind_target(960.,990.,[1000.,975.,950.],[99.,2.,-9999.],sample_wind,lowest)
+  call expect(sample_wind,-9999.)
   print *, "PASS: ERA5 relaxation, proxy, tile fraction, BL height and interpolation tests"
 contains
   subroutine expect(actual, expected)

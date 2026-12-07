@@ -8,6 +8,10 @@ module wind_nudging
   public :: canonical_tile_fractions, max_active_bl, stress_bl_height
   public :: era5_sample, hydrostatic_profile, bulk_ri_height, tke_height
   public :: bl_transition_width, wind_constraint_weight, blend_constraint_row
+  public :: era5_reference_pressure, wind_relaxation_rate
+  ! Wind-specific times: stronger than the original five-hour BL
+  ! relaxation, but still twelve times weaker than the free air.
+  real, parameter, public :: wind_tau_in_seconds=3600., wind_tau_above_seconds=300.
 contains
   ! Interpolate the three-level span continuously on a stretched grid.
   pure real function bl_transition_width(z,h,minwidth) result(width)
@@ -53,6 +57,70 @@ contains
       endif
     enddo
   end function era5_sample
+
+  ! Construct the forcing height coordinate from ERA5, not the evolving
+  ! model column. Heights are above the ocean surface; without geopotential
+  ! this dry hypsometric estimate is the best available approximation.
+  ! Ignore below-ground and missing temperature levels. For the lowermost
+  ! layer use the lowest valid T, then use layer mean T on log-pressure.
+  ! Outside coverage, extend only the coordinate, NEVER the wind targets.
+  pure subroutine era5_reference_pressure(ps,z,levels,temp,p,ok)
+    use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
+    real,intent(in)::ps,z(:),levels(:),temp(:)
+    real,intent(out)::p(:)
+    logical,intent(out)::ok
+    real::pn(size(levels)+1),zn(size(levels)+1),tn(size(levels)+1)
+    real::tv,frac
+    integer::k,j,m,last
+    ok=.false.
+    p=-9999.
+    if (size(z)/=size(p) .or. size(levels)/=size(temp)) return
+    if (.not.ieee_is_finite(ps) .or. ps<=0.) return
+    if (.not.all(ieee_is_finite(z)) .or. any(z<0.)) return
+    m=1
+    pn(1)=ps
+    zn(1)=0.
+    do k=1,size(levels)
+      if (.not.ieee_is_finite(levels(k))) cycle
+      if (.not.ieee_is_finite(temp(k))) cycle
+      if (temp(k)<150. .or. temp(k)>350. .or. levels(k)<=0.) cycle
+      if (levels(k)*100.>ps) cycle
+      if (m==1) tn(1)=temp(k)
+      if (levels(k)*100.>=pn(m)) cycle
+      pn(m+1)=levels(k)*100.
+      tn(m+1)=temp(k)
+      tv=0.5*(tn(m)+tn(m+1))
+      zn(m+1)=zn(m)+287.*tv/9.807*log(pn(m)/pn(m+1))
+      m=m+1
+    enddo
+    if (m<2) return
+    do j=1,size(z)
+      last=m
+      do k=1,m-1
+        if (z(j)<=zn(k+1)) then
+          last=k
+          exit
+        endif
+      enddo
+      if (last<m) then
+        frac=(z(j)-zn(last))/(zn(last+1)-zn(last))
+        p(j)=pn(last)*exp(frac*log(pn(last+1)/pn(last)))
+      else
+        p(j)=pn(m)*exp(-9.807*(z(j)-zn(m))/(287.*tn(m)))
+      endif
+    enddo
+    ok=all(ieee_is_finite(p)).and.all(p>0.)
+  end subroutine era5_reference_pressure
+
+  pure real function wind_relaxation_rate(z,h,width,p_hpa) result(rate)
+    real,intent(in)::z,h,width,p_hpa
+    real::weight
+    rate=0.
+    if (p_hpa<700.) return
+    weight=smooth_bl_weight(z,h,width)
+    if (p_hpa>1000.) weight=0.
+    rate=(1.-weight)/wind_tau_in_seconds+weight/wind_tau_above_seconds
+  end function wind_relaxation_rate
 
   ! Integrate hydrostatic pressure on the geometric height grid.
   pure subroutine hydrostatic_profile(ps,z,t,q,p)

@@ -3,7 +3,8 @@ program test_wind_nudging
                            smooth_bl_weight,era5_temperature_alpha, &
                            canonical_tile_fractions,max_active_bl,stress_bl_height, &
                            bl_transition_width,era5_sample,hydrostatic_profile,bulk_ri_height, &
-                           wind_constraint_weight,blend_constraint_row
+                           wind_constraint_weight,blend_constraint_row,era5_reference_pressure, &
+                           wind_relaxation_rate,wind_tau_in_seconds,wind_tau_above_seconds
   implicit none
   real :: weak, mid, strong, t_weak, t_strong, t_mid, t_step
   real :: zsample
@@ -12,7 +13,7 @@ program test_wind_nudging
   integer :: k, status
   real :: frac(3), frac1(1), zt_test(5), uw_test(5), vw_test(5)
   logical :: ok
-  real :: rowlo(2),rowdiag(2),rowhi(2),rhs
+  real :: rowlo(2),rowdiag(2),rowhi(2),rhs, pref_test(4)
   weak = 1.0 - exp(-10.0 / (5.0 * 3600.0))
   strong = 1.0 - exp(-10.0 / (1.5 * 3600.0))
   mid = 1.0 - exp(-10.0 * &
@@ -209,6 +210,18 @@ program test_wind_nudging
   call expect(sum(abs(rowlo))+sum(abs(rowhi)),0.)
   call expect(rowdiag(2),0.)
   call expect(rhs/rowdiag(1),3.)
+  ! Isothermal ERA5 coordinate: exact dry hydrostatic solution.
+  call era5_reference_pressure(100000.,[0.,500.,2000.,2200.],[1000.,900.,800.,700.], &
+                               [260.,260.,260.,260.],pref_test,ok)
+  if (.not.ok) error stop 'ERA5 height mapping failed'
+  if (maxval(abs(pref_test-100000.*exp(-9.807*[0.,500.,2000.,2200.]/(287.*260.))))>0.1) &
+      error stop 'Incorrect ERA5 pressure-height conversion'
+  call expect(wind_relaxation_rate(500.,1000.,200.,900.),1./wind_tau_in_seconds)
+  call expect(wind_relaxation_rate(1100.,1000.,200.,900.), &
+              0.5/wind_tau_in_seconds+0.5/wind_tau_above_seconds)
+  call expect(wind_relaxation_rate(1300.,1000.,200.,900.),1./wind_tau_above_seconds)
+  call expect(wind_relaxation_rate(1300.,1000.,200.,1001.),1./wind_tau_in_seconds)
+  call expect(wind_relaxation_rate(1300.,1000.,200.,699.),0.)
   print *, "PASS: ERA5 relaxation, proxy, tile fraction, BL height and interpolation tests"
 contains
   subroutine expect(actual, expected)

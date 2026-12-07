@@ -1347,11 +1347,12 @@ c***********************************************************************
       SUBROUTINE coeffi(a,alfa,b,beta,c,d,e,ep,p,q,qi,t,u,v,uw,vw,
      1 dedzm,dedzt,kh,km,tld,wa,ipvt,nj,nv,wind_fix_top,
      2 temp_fix_top,u_era,v_era,theta_era,rate_uv,rate_t,rate_q,
-     3 q2m_target,wind_constraint)
+     3 q2m_target,wind_constraint,rate_v,constraint_v)
 c     1           dedzt,rnet,kh,km,tld,zm,wa,wlo,ipvt,nj,nv,nw)
 
       USE physics_vars, only: alpha, betag, deta, ds, fc, ug, vg, zero
-      USE wind_nudging, only: blend_constraint_row
+      USE wind_nudging, only: blend_constraint_row,
+     1                         wind_tau_above_seconds
 
       IMPLICIT none
 c      INTEGER nj,nv,nw,ipvt(nv)
@@ -1359,6 +1360,7 @@ c      INTEGER nj,nv,nw,ipvt(nv)
       INTEGER temp_fix_top
       REAL u_era(nj),v_era(nj),theta_era(nj),rate_uv(nj),
      1     rate_t(nj),rate_q(nj),q2m_target,wind_constraint(nj)
+      REAL rate_v(nj),constraint_v(nj)
 c      REAL a(nv,nv),alfa(nj,nv,nv),b(nv,nv),beta(nj,nv),c(nv,nv),d(nv)
       REAL a(nv,nv),alfa(nj,nv,nv),b(nv,nv),beta(nj,nv),c(nv,nv),
      1     d(nv)
@@ -1635,11 +1637,11 @@ c---------Source terms
       d(4)=q(j)/ds
 c     Implicit ERA5 relaxation: positive diagonal coefficients.
       b(1,1)=b(1,1)+rate_uv(j)
-      b(2,2)=b(2,2)+rate_uv(j)
+      b(2,2)=b(2,2)+rate_v(j)
       b(3,3)=b(3,3)+rate_t(j)
       b(4,4)=b(4,4)+rate_q(j)
       d(1)=d(1)+rate_uv(j)*u_era(j)
-      d(2)=d(2)+rate_uv(j)*v_era(j)
+      d(2)=d(2)+rate_v(j)*v_era(j)
       d(3)=d(3)+rate_t(j)*theta_era(j)
       if (rate_q(j).gt.0.) d(4)=d(4)+rate_q(j)*q2m_target
       d(5)=qi(j)/ds
@@ -1649,9 +1651,9 @@ c     Implicit ERA5 relaxation: positive diagonal coefficients.
 c     Smoothly replace momentum rows, not the solved wind profiles.
 c     w=0 retains the physical equation; w=1 prescribes ERA5 exactly.
       call blend_constraint_row(a(1,:),b(1,:),c(1,:),d(1),1,
-     1     wind_constraint(j),1./ds,u_era(j))
+     1     wind_constraint(j),1./wind_tau_above_seconds,u_era(j))
       call blend_constraint_row(a(2,:),b(2,:),c(2,:),d(2),2,
-     1     wind_constraint(j),1./ds,v_era(j))
+     1     constraint_v(j),1./wind_tau_above_seconds,v_era(j))
 c
         call factor(alfa,beta,wa,ipvt,j,nj,a,b,c,d,nv)
  500  continue
@@ -1806,7 +1808,7 @@ c     Otherwise retain the original zero-shear boundary.
          call blend_constraint_row(a(1,:),b(1,:),c(1,:),d(1),1,
      1        wind_constraint(nj),dedzt(nj-1)/deta,u_era(nj))
          call blend_constraint_row(a(2,:),b(2,:),c(2,:),d(2),2,
-     1        wind_constraint(nj),dedzt(nj-1)/deta,v_era(nj))
+     1        constraint_v(nj),dedzt(nj-1)/deta,v_era(nj))
       endif
       if (temp_fix_top.eq.1) then
          a(3,3)=zero

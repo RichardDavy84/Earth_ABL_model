@@ -38,7 +38,7 @@ c     1    sic, sit, snt, sst, !HCRadd
      1    gflux,lw_net,sw_net,h0,e0,u_Pa_to_z,v_Pa_to_z,
      1    p_ref,q2m_target,nudge_q2m,t_Pa_to_z,rate_uv,rate_t,
      1    du_nudge,dv_nudge,dt_nudge,h_used,width_used,tke_blht,
-     1    wind_constraint)
+     1    wind_constraint,rate_v,constraint_v)
 
 c      SUBROUTINE Integrate_NeXtSIM_ABL(albedo,t700,u700,v700,t750,u750,
 c     1    v750,t775,u775,v775,t800,u800,v800,t825,u825,v825,t850,
@@ -76,7 +76,8 @@ C     3 wqi0, wt0
      3 wqi0, wt0, ug, vg, z0
       use wind_nudging, only: smooth_bl_weight,
      1          era5_sample,hydrostatic_profile,bulk_ri_height,
-     2          tke_height,bl_transition_width,wind_constraint_weight
+     2          tke_height,bl_transition_width,wind_constraint_weight,
+     3          wind_relaxation_rate
       use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
 
       IMPLICIT none
@@ -135,6 +136,7 @@ c      REAL*8 u_in,v_in
       REAL t_Pa_to_z(nj),u_Pa_to_z(nj),v_Pa_to_z(nj),p_ref(nj)
       REAL rate_uv(nj),rate_t(nj),rate_q(nj),theta_ref(nj)
       REAL wind_constraint(nj),diff_u,diff_v
+      REAL rate_v(nj),constraint_v(nj),wind_rate
       REAL du_nudge(nj),dv_nudge(nj),dt_nudge(nj)
       REAL q2m_target,h_used,width_used,tke_blht,weight,rate,p_h
       REAL surface_qsat
@@ -312,6 +314,8 @@ c==============Hydrostatic pressure and common reference profile
       width_used=wind_trans_width
       rate_uv=0.
       wind_constraint=0.
+      rate_v=0.
+      constraint_v=0.
       rate_t=0.
       rate_q=0.
       theta_ref=0.
@@ -336,11 +340,17 @@ c       Preserve weak nearest-level wind treatment below 1000 hPa.
         weight=smooth_bl_weight(zm(jj),blht_nudge,wind_trans_width)
         rate=(1.-weight)/(3600.*nudge_in_bl)
      1       +weight/(3600.*nudge_above_bl)
-        if (u_Pa_to_z(jj).gt.-9999. .and.
-     1      v_Pa_to_z(jj).gt.-9999.) then
-          rate_uv(jj)=rate
-          if (p_h.gt.1000.) rate_uv(jj)=1./(3600.*nudge_in_bl)
+        wind_rate=wind_relaxation_rate(zm(jj),blht_nudge,
+     1                                 wind_trans_width,p_h)
+        if (u_Pa_to_z(jj).gt.-9999.) then
+          rate_uv(jj)=wind_rate
           if (nudge_level.eq.0) wind_constraint(jj)=
+     1      wind_constraint_weight(zm(jj),blht_nudge,
+     2                             wind_trans_width,p_h)
+        endif
+        if (v_Pa_to_z(jj).gt.-9999.) then
+          rate_v(jj)=wind_rate
+          if (nudge_level.eq.0) constraint_v(jj)=
      1      wind_constraint_weight(zm(jj),blht_nudge,
      2                             wind_trans_width,p_h)
         endif
@@ -360,13 +370,15 @@ c     Independent ERA5 Dirichlet upper boundary conditions.
       wind_fix_top=0
       temp_fix_top=0
 c     Wind top boundary blends continuously from zero shear to ERA5.
-      if (wind_constraint(nj).gt.0.) wind_fix_top=1
+      if (max(wind_constraint(nj),constraint_v(nj)).gt.0.)
+     1    wind_fix_top=1
       if (nudge_level.eq.0 .and. zm(nj).ge.
      1    blht_nudge+wind_trans_width) then
         if (rate_t(nj).gt.0.) temp_fix_top=1
       endif
 c     Top boundary row is not an atmospheric tendency equation.
       rate_uv(nj)=0.
+      rate_v(nj)=0.
       rate_t(nj)=0.
 c==============Calculating boundary layer dynamics
 c---------Converting temperature to potential temperature
@@ -387,7 +399,8 @@ c---------Calculating finite difference matrix and lu decomposition
         CALL coeffi(a,alfa,b,beta,c,d,e,ep,p,q,qi,theta,u,v,uw,vw,
      1       dedzm,dedzt,kh,km,tld,wa,ipvt,nj,nv,wind_fix_top,
      2       temp_fix_top,u_Pa_to_z,v_Pa_to_z,theta_ref,
-     3       rate_uv,rate_t,rate_q,q2m_target,wind_constraint)
+     3       rate_uv,rate_t,rate_q,q2m_target,wind_constraint,
+     4       rate_v,constraint_v)
 
 c---------Solving tridiagonal equations
 c             psi(j,1) = u (j) mean velocity                           *
@@ -402,7 +415,7 @@ c     momentum balance, using the same implicit diffusion coefficients
 c     and geostrophic/Coriolis terms as coeffi. At exact constraints
 c     the residual is the imposed acceleration, not lambda*(ERA-u).
         do j=2,nj-1
-          if (wind_constraint(j).gt.0.) then
+          if (max(wind_constraint(j),constraint_v(j)).gt.0.) then
             diff_u=dedzm(j)/deta**2*
      1         (km(j)*dedzt(j)*(psi(j+1,1)-psi(j,1))-
      2          km(j-1)*dedzt(j-1)*(psi(j,1)-psi(j-1,1)))
@@ -415,7 +428,7 @@ c     the residual is the imposed acceleration, not lambda*(ERA-u).
      1                   fc*(psi(j,1)-ug)-diff_v
           else
             du_nudge(j)=rate_uv(j)*(u_Pa_to_z(j)-psi(j,1))
-            dv_nudge(j)=rate_uv(j)*(v_Pa_to_z(j)-psi(j,2))
+            dv_nudge(j)=rate_v(j)*(v_Pa_to_z(j)-psi(j,2))
           endif
         enddo
 c---------Updating the solution

@@ -80,3 +80,42 @@ The full atmospheric model still requires a clean build and rerun.
 Compare the actual output ERA5 references, wind_constraint, blht_nudge,
 transition_width and simulated U/V before concluding that a plotted
 height-mapping error has been resolved.
+
+
+## Follow-up wind regression (2026-12-07)
+
+The latest plot has a highest BL near 1770 m in a 2000 m model.
+Thus almost the entire column receives the previous five-hour wind
+relaxation; agreement above the transition cannot fix that region.
+Use 1-hour wind relaxation below Hmax and 5-minute relaxation aloft,
+with a cubic rate transition and exact valid ERA5 wind rows above it.
+These wind-specific constants deliberately leave temperature/q2m
+timescales unchanged. No additional namelist switches. The row
+blend uses the free-air rate as scale instead of 1/dt, avoiding an
+unintentionally nearly instantaneous constraint at the transition base.
+U and V masks, relaxation rates and row constraints are independent.
+Temperature no longer masks valid winds at a given pressure level.
+
+The shared ERA5 reference coordinate is now calculated from ERA5
+pressure-level temperature and surface pressure via the dry
+hypsometric equation, independent of the simulated columns. Below
+ground levels are excluded from height integration; the first valid
+temperature approximates the lowest layer. Without ERA5 geopotential
+and humidity this is an approximation, not exact geometric height.
+Extend the coordinate beyond the model top for the Hmax+offset
+proxy; do not switch to 850 hPa solely because this height lies
+above the numerical domain. No new pressure-gradient physics.
+The nearest-level wind fallback below 1000 hPa is still weak relative
+to free-air forcing. Invalid targets disable that component alone.
+
+Met.nc adds p_from_ERA (Pa), lambda_v and wind_constraint_v.
+Existing lambda_uv and wind_constraint now describe U; nudge_du/dv
+are the diagnosed component tendencies. Compare the actual reference
+profiles and rates with the solution; do not infer a height shift
+solely from disagreement in the weakly constrained BL.
+
+The previous scalar geostrophic proxy is still an approximation.
+The strong within-BL wind relaxation may suppress real surface-driven
+wind anomalies, so compare surface fluxes and the wind tendency budget.
+No changes to BL definition or surface physics. Full compile and
+Heather's forcing run remain necessary.

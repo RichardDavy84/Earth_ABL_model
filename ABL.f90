@@ -29,7 +29,7 @@ PROGRAM ABL
   use mod_io
   use physics_vars, only: ztop, rlb, ct_atmos
   use wind_nudging, only: bl_relative_ugvg, canonical_tile_fractions, max_active_bl, &
-      era5_sample, hydrostatic_profile, stress_bl_height
+      era5_sample, hydrostatic_profile, stress_bl_height, era5_reference_pressure
 
   !-------------! Inputs needed are:
   !.  albedo - Surface albedo
@@ -173,17 +173,18 @@ PROGRAM ABL
   REAL :: nudge_above_bl, nudge_in_bl, fac_perc_per_min, fac_to_increment
   REAL :: wind_transition_m, blht_raw
   REAL :: ug_ref_offset_m, ug_column, vg_column
-  REAL :: ug_p_ref, ug_z_ref
+  REAL :: ug_p_ref, ug_z_ref, z_extra
+  LOGICAL :: reference_ok
   INTEGER :: ug_proxy_status
   REAL, PARAMETER :: era5_plev(12) = &
     [1000.,975.,950.,925.,900.,875.,850.,825.,800.,775.,750.,700.]
   REAL, DIMENSION(:,:), ALLOCATABLE :: ug_proxy_out, vg_proxy_out
   REAL, DIMENSION(:,:), ALLOCATABLE :: ug_ref_z_out, ug_ref_p_out, ug_status_out
   REAL, DIMENSION(:), ALLOCATABLE :: p_proxy
-  REAL, ALLOCATABLE :: t_era_tile(:,:), rate_uv_tile(:,:), rate_t_tile(:,:)
-  REAL, ALLOCATABLE :: du_tile(:,:), dv_tile(:,:), dt_tile(:,:), wind_constraint_tile(:,:)
-  REAL, ALLOCATABLE :: t_era_out(:,:,:), rate_uv_out(:,:,:), rate_t_out(:,:,:)
-  REAL, ALLOCATABLE :: du_out(:,:,:), dv_out(:,:,:), dt_out(:,:,:), wind_constraint_out(:,:,:)
+  REAL, ALLOCATABLE :: t_era_tile(:,:), rate_uv_tile(:,:), rate_t_tile(:,:), rate_v_tile(:,:)
+  REAL, ALLOCATABLE :: du_tile(:,:), dv_tile(:,:), dt_tile(:,:), wind_constraint_tile(:,:), constraint_v_tile(:,:)
+  REAL, ALLOCATABLE :: t_era_out(:,:,:), rate_uv_out(:,:,:), rate_t_out(:,:,:), rate_v_out(:,:,:), p_ref_out(:,:,:)
+  REAL, ALLOCATABLE :: du_out(:,:,:), dv_out(:,:,:), dt_out(:,:,:), wind_constraint_out(:,:,:), constraint_v_out(:,:,:)
   REAL, ALLOCATABLE :: bl_used(:,:), trans_used(:,:), tke_bl_out(:,:)
   REAL, ALLOCATABLE :: tke_bl_tile(:)
   REAL, ALLOCATABLE :: stress_bl_out(:,:)
@@ -373,9 +374,11 @@ PROGRAM ABL
   ALLOCATE(u_hPa,v_hPa,mold=t_hPa)
 
   ALLOCATE(u_Pa_to_z(mgr,ngr,nj))
-  ALLOCATE(v_Pa_to_z,t_era_out,rate_uv_out,rate_t_out,du_out,dv_out,dt_out,wind_constraint_out,mold=u_Pa_to_z)
+  ALLOCATE(v_Pa_to_z,t_era_out,rate_uv_out,rate_t_out,du_out,dv_out,dt_out,wind_constraint_out, &
+           rate_v_out,constraint_v_out,p_ref_out,mold=u_Pa_to_z)
   ALLOCATE(bl_used,trans_used,tke_bl_out,stress_bl_out,mold=ustar)
   t_era_out=-9999.; rate_uv_out=0.; rate_t_out=0.; wind_constraint_out=0.
+  rate_v_out=0.; constraint_v_out=0.; p_ref_out=-9999.
   du_out=0.; dv_out=0.; dt_out=0.
   bl_used=-9999.; trans_used=-9999.; tke_bl_out=-9999.; stress_bl_out=-9999.
 
@@ -1080,7 +1083,8 @@ PROGRAM ABL
           q_init_rh=0.7
           if (ieee_is_finite(q0_val) .and. q0_val>=0. .and. q0_val<0.05) &
             q_init_rh=max(0.,min(1.,q0_val/max(1.e-8,fnqs(ps_init,t0%get_point(m,n)))))
-          p_initial=p_each_cat(m,n,:,n_si)
+          call era5_reference_pressure(ps_init,zm,era5_plev,t_hPa(m,n,:),p_initial,reference_ok)
+          if (.not.reference_ok) error stop 'Invalid initial ERA5 pressure-height mapping'
           do k_init=2,nj
             sampled=era5_sample(p_initial(k_init)/100.,era5_plev,t_hPa(m,n,:),150.,350.)
             if (sampled>0.) t_each_cat(m,n,k_init,n_si)=sampled
@@ -1192,8 +1196,11 @@ PROGRAM ABL
   call Met%add_var("u_from_ERA", "zm",units="m s-1",missing_value=-9999.)
   call Met%add_var("v_from_ERA", "zm",units="m s-1",missing_value=-9999.)
   call Met%add_var("t_from_ERA","zm",units="K",missing_value=-9999.)
-  call Met%add_var("lambda_uv","zm",units="s-1",long_name="Finite U/V relaxation component before row blending")
-  call Met%add_var("wind_constraint","zm",units="1",long_name="ERA5 wind row constraint weight (1 = prescribed)")
+  call Met%add_var("lambda_uv","zm",units="s-1",long_name="Finite U relaxation component (legacy name)")
+  call Met%add_var("lambda_v","zm",units="s-1",long_name="Finite V relaxation component")
+  call Met%add_var("wind_constraint_v","zm",units="1",long_name="V constraint weight")
+  call Met%add_var("p_from_ERA","zm",units="Pa",long_name="ERA5 hydrostatic reference pressure")
+  call Met%add_var("wind_constraint","zm",units="1",long_name="ERA5 U row constraint weight (1 = prescribed)")
   call Met%add_var("lambda_t","zm",units="s-1",long_name="Implicit temperature relaxation rate")
   call Met%add_var("nudge_du","zm",units="m s-2")
   call Met%add_var("nudge_dv","zm",units="m s-2")
@@ -1355,12 +1362,14 @@ PROGRAM ABL
 !$OMP& PRIVATE(tld_sum_cat, blht_sum_cat, rif_blht_sum_cat, stress_bl_tile, stress_bl_valid) &
 !$OMP& PRIVATE(u_era_tile, v_era_tile, blht_raw, p_proxy) &
 !$OMP& PRIVATE(t_era_tile, rate_uv_tile, rate_t_tile, du_tile, dv_tile, dt_tile, tke_bl_tile, ps_forcing) &
-!$OMP& PRIVATE(wind_constraint_tile, ug_column, vg_column, ug_p_ref, ug_z_ref) &
+!$OMP& PRIVATE(wind_constraint_tile, constraint_v_tile, rate_v_tile, reference_ok, z_extra) &
+!$OMP& PRIVATE(ug_column, vg_column, ug_p_ref, ug_z_ref) &
 !$OMP& PRIVATE(tile_fraction, fractions_ok, ug_proxy_status, sic_before) &
 !$OMP& PRIVATE(area_conc, slon, jd, ha, do_merge_columns) &
 !$OMP& FIRSTPRIVATE(time, merge_cnt, loaded_already)
 
-  allocate(u_era_tile(nj,ncat), v_era_tile(nj,ncat), p_proxy(nj))
+  allocate(u_era_tile(nj,ncat), v_era_tile(nj,ncat), p_proxy(nj+1))
+  allocate(rate_v_tile(nj,ncat),constraint_v_tile(nj,ncat))
   allocate(t_era_tile(nj,ncat),rate_uv_tile(nj,ncat),rate_t_tile(nj,ncat), &
            du_tile(nj,ncat),dv_tile(nj,ncat),dt_tile(nj,ncat),tke_bl_tile(ncat),wind_constraint_tile(nj,ncat))
   tid = omp_get_thread_num()
@@ -1618,77 +1627,17 @@ PROGRAM ABL
 
             if (loaded_already.eq.0) then
                 t_hPa(m,n,12) = hourint(tint, t700_now%get_point(m,n), t700_next%get_point(m,n))
-                if (t700_now%get_point(m,n).lt.0) then
-                  t_hPa(m,n,12) = -9999.
-                elseif (t700_next%get_point(m,n).lt.0) then
-                  t_hPa(m,n,12) = -9999.
-                endif
                 t_hPa(m,n,11) = hourint(tint, t750_now%get_point(m,n), t750_next%get_point(m,n))
-                if (t750_now%get_point(m,n).lt.0) then
-                  t_hPa(m,n,11) = -9999.
-                elseif (t750_next%get_point(m,n).lt.0) then
-                  t_hPa(m,n,11) = -9999.
-                endif
                 t_hPa(m,n,10) = hourint(tint, t775_now%get_point(m,n), t775_next%get_point(m,n))
-                if (t775_now%get_point(m,n).lt.0) then
-                  t_hPa(m,n,10) = -9999.
-                elseif (t775_next%get_point(m,n).lt.0) then
-                  t_hPa(m,n,10) = -9999.
-                endif
                 t_hPa(m,n,9) = hourint(tint, t800_now%get_point(m,n), t800_next%get_point(m,n))
-                if (t800_now%get_point(m,n).lt.0) then
-                  t_hPa(m,n,9) = -9999.
-                elseif (t800_next%get_point(m,n).lt.0) then
-                  t_hPa(m,n,9) = -9999.
-                endif
                 t_hPa(m,n,8) = hourint(tint, t825_now%get_point(m,n), t825_next%get_point(m,n))
-                if (t825_now%get_point(m,n).lt.0) then
-                  t_hPa(m,n,8) = -9999.
-                elseif (t825_next%get_point(m,n).lt.0) then
-                  t_hPa(m,n,8) = -9999.
-                endif
                 t_hPa(m,n,7) = hourint(tint, t850_now%get_point(m,n), t850_next%get_point(m,n))
-                if (t850_now%get_point(m,n).lt.0) then
-                  t_hPa(m,n,7) = -9999.
-                elseif (t850_next%get_point(m,n).lt.0) then
-                  t_hPa(m,n,7) = -9999.
-                endif
                 t_hPa(m,n,6) = hourint(tint, t875_now%get_point(m,n), t875_next%get_point(m,n))
-                if (t875_now%get_point(m,n).lt.0) then
-                  t_hPa(m,n,6) = -9999.
-                elseif (t875_next%get_point(m,n).lt.0) then
-                  t_hPa(m,n,6) = -9999.
-                endif
                 t_hPa(m,n,5) = hourint(tint, t900_now%get_point(m,n), t900_next%get_point(m,n))
-                if (t900_now%get_point(m,n).lt.0) then
-                  t_hPa(m,n,5) = -9999.
-                elseif (t900_next%get_point(m,n).lt.0) then
-                  t_hPa(m,n,5) = -9999.
-                endif
                 t_hPa(m,n,4) = hourint(tint, t925_now%get_point(m,n), t925_next%get_point(m,n))
-                if (t925_now%get_point(m,n).lt.0) then
-                  t_hPa(m,n,4) = -9999.
-                elseif (t925_next%get_point(m,n).lt.0) then
-                  t_hPa(m,n,4) = -9999.
-                endif
                 t_hPa(m,n,3) = hourint(tint, t950_now%get_point(m,n), t950_next%get_point(m,n))
-                if (t950_now%get_point(m,n).lt.0) then
-                  t_hPa(m,n,3) = -9999.
-                elseif (t950_next%get_point(m,n).lt.0) then
-                  t_hPa(m,n,3) = -9999.
-                endif
                 t_hPa(m,n,2) = hourint(tint, t975_now%get_point(m,n), t975_next%get_point(m,n))
-                if (t975_now%get_point(m,n).lt.0) then
-                  t_hPa(m,n,2) = -9999.
-                elseif (t975_next%get_point(m,n).lt.0) then
-                  t_hPa(m,n,2) = -9999.
-                endif
                 t_hPa(m,n,1) = hourint(tint, t1000_now%get_point(m,n), t1000_next%get_point(m,n))
-                if (t1000_now%get_point(m,n).lt.0) then
-                  t_hPa(m,n,1) = -9999.
-                elseif (t1000_next%get_point(m,n).lt.0) then
-                  t_hPa(m,n,1) = -9999.
-                endif
       
                 u_hPa(m,n,12) = hourint(tint, u700_now%get_point(m,n), u700_next%get_point(m,n))
                 u_hPa(m,n,11) = hourint(tint, u750_now%get_point(m,n), u750_next%get_point(m,n))
@@ -1716,75 +1665,20 @@ PROGRAM ABL
                 v_hPa(m,n,2) = hourint(tint, v975_now%get_point(m,n), v975_next%get_point(m,n))
                 v_hPa(m,n,1) = hourint(tint, v1000_now%get_point(m,n), v1000_next%get_point(m,n))
 
-                if (t_hPa(m,n,12).eq.-9999.) then
-                    u_hPa(m,n,12) = -9999.
-                    v_hPa(m,n,12) = -9999.
-                endif
-                if (t_hPa(m,n,11).eq.-9999.) then
-                    u_hPa(m,n,11) = -9999.
-                    v_hPa(m,n,11) = -9999.
-                endif
-                if (t_hPa(m,n,10).eq.-9999.) then
-                    u_hPa(m,n,10) = -9999.
-                    v_hPa(m,n,10) = -9999.
-                endif
-                if (t_hPa(m,n,9).eq.-9999.) then
-                    u_hPa(m,n,9) = -9999.
-                    v_hPa(m,n,9) = -9999.
-                endif
-                if (t_hPa(m,n,8).eq.-9999.) then
-                    u_hPa(m,n,8) = -9999.
-                    v_hPa(m,n,8) = -9999.
-                endif
-                if (t_hPa(m,n,7).eq.-9999.) then
-                    u_hPa(m,n,7) = -9999.
-                    v_hPa(m,n,7) = -9999.
-                endif
-                if (t_hPa(m,n,6).eq.-9999.) then
-                    u_hPa(m,n,6) = -9999.
-                    v_hPa(m,n,6) = -9999.
-                endif
-                if (t_hPa(m,n,5).eq.-9999.) then
-                    u_hPa(m,n,5) = -9999.
-                    v_hPa(m,n,5) = -9999.
-                endif
-                if (t_hPa(m,n,4).eq.-9999.) then
-                    u_hPa(m,n,4) = -9999.
-                    v_hPa(m,n,4) = -9999.
-                endif
-                if (t_hPa(m,n,3).eq.-9999.) then
-                    u_hPa(m,n,3) = -9999.
-                    v_hPa(m,n,3) = -9999.
-                endif
-                if (t_hPa(m,n,2).eq.-9999.) then
-                    u_hPa(m,n,2) = -9999.
-                    v_hPa(m,n,2) = -9999.
-                endif
-                if (t_hPa(m,n,1).eq.-9999.) then
-                    u_hPa(m,n,1) = -9999.
-                    v_hPa(m,n,1) = -9999.
-                endif
+                ! U and V validity is checked independently at interpolation.
 
             endif
 
-            ! Shared momentum forcing for ALL active categories.
-            ! Use previous-step area-mean p(z) and Hmax+offset.
-            ! The source category pressure arrays are initialized
-            ! before the first timestep; p(m,n,:) is not.
-            p_proxy=0.
-            do n_si=1,ncat
-              if (tile_fraction(n_si) <= 0.) cycle
-              p_proxy=p_proxy+tile_fraction(n_si)*p_each_cat(m,n,:,n_si)
-            enddo
-
-            if (p_proxy(1)<=0.) error stop 'Invalid shared pressure profile'
-            p_proxy=p_proxy*(ps_forcing/p_proxy(1))
-            if (blht_max(m,n).ge.0.) then
-              ug_z_ref=blht_max(m,n)+ug_ref_offset_m
-            else
-              ug_z_ref=-1.
-            endif
-            call bl_relative_ugvg(ug_z_ref,zm,p_proxy,era5_plev, &
+            ! ERA5-based height mapping independent of the modified ice state.
+            ! Extend the reference coordinate beyond the atmospheric model
+            ! top, avoiding a sudden 850 hPa fallback when Hmax+offset>ztop.
+            ug_z_ref=-1.
+            if (blht_max(m,n)>=0.) ug_z_ref=blht_max(m,n)+ug_ref_offset_m
+            z_extra=max(zm(nj)+1.,ug_z_ref)
+            call era5_reference_pressure(ps_forcing,[zm,z_extra],era5_plev,t_hPa(m,n,:),p_proxy,reference_ok)
+            if (.not.reference_ok) error stop 'Cannot construct ERA5 reference pressure-height mapping'
+            p_ref_out(m,n,:)=p_proxy(:nj)
+            call bl_relative_ugvg(ug_z_ref,[zm,z_extra],p_proxy,era5_plev, &
                   u_hPa(m,n,:),v_hPa(m,n,:),ug_column,vg_column, &
                   ug_p_ref,ug_proxy_status)
             if (ug_proxy_status.lt.0) then
@@ -1850,10 +1744,11 @@ PROGRAM ABL
                   do_si_coupling, nudge_level, nudge_above_bl, nudge_in_bl, nudge_grad, &
                   wind_transition_m, &
                   gflux(m,n,n_si), lw_net(m,n,n_si), sw_net(m,n,n_si), h0(m,n,n_si), e0(m,n,n_si), &
-                  u_era_tile(:,n_si), v_era_tile(:,n_si), p_proxy, q2m, nudge_q2m, &
+                  u_era_tile(:,n_si), v_era_tile(:,n_si), p_proxy(:nj), q2m, nudge_q2m, &
                   t_era_tile(:,n_si),rate_uv_tile(:,n_si),rate_t_tile(:,n_si), &
                   du_tile(:,n_si),dv_tile(:,n_si),dt_tile(:,n_si), &
-                  bl_used(m,n),trans_used(m,n),tke_bl_tile(n_si),wind_constraint_tile(:,n_si))
+                  bl_used(m,n),trans_used(m,n),tke_bl_tile(n_si),wind_constraint_tile(:,n_si), &
+                  rate_v_tile(:,n_si),constraint_v_tile(:,n_si))
 !$OMP END CRITICAL(ABL_PHYSICS_STATE)
              
                 ! Keep the derived total thickness synchronized with sit/snt.
@@ -1883,7 +1778,7 @@ PROGRAM ABL
             u_Pa_to_z(m,n,:) = 0.
             v_Pa_to_z(m,n,:) = 0.
             t_era_out(m,n,:)=0.; rate_uv_out(m,n,:)=0.; rate_t_out(m,n,:)=0.
-            wind_constraint_out(m,n,:)=0.
+            wind_constraint_out(m,n,:)=0.; rate_v_out(m,n,:)=0.; constraint_v_out(m,n,:)=0.
             du_out(m,n,:)=0.; dv_out(m,n,:)=0.; dt_out(m,n,:)=0.; tke_bl_out(m,n)=0.
             t_sum_cat(:) = 0
             q_sum_cat(:) = 0
@@ -1923,6 +1818,8 @@ PROGRAM ABL
               t_era_out(m,n,:)=t_era_tile(:,n_si)
               rate_uv_out(m,n,:)=rate_uv_out(m,n,:)+area_conc*rate_uv_tile(:,n_si)
               wind_constraint_out(m,n,:)=wind_constraint_tile(:,n_si)
+              rate_v_out(m,n,:)=rate_v_tile(:,n_si)
+              constraint_v_out(m,n,:)=constraint_v_tile(:,n_si)
               rate_t_out(m,n,:)=rate_t_out(m,n,:)+area_conc*rate_t_tile(:,n_si)
               du_out(m,n,:)=du_out(m,n,:)+area_conc*du_tile(:,n_si)
               dv_out(m,n,:)=dv_out(m,n,:)+area_conc*dv_tile(:,n_si)
@@ -2081,6 +1978,9 @@ PROGRAM ABL
           call Met%append_var("t_from_ERA", t_era_out)
           call Met%append_var("lambda_uv",rate_uv_out)
           call Met%append_var("wind_constraint",wind_constraint_out)
+          call Met%append_var("lambda_v",rate_v_out)
+          call Met%append_var("wind_constraint_v",constraint_v_out)
+          call Met%append_var("p_from_ERA",p_ref_out)
           call Met%append_var("lambda_t",rate_t_out)
           call Met%append_var("nudge_du",du_out)
           call Met%append_var("nudge_dv",dv_out)
@@ -2207,7 +2107,7 @@ PROGRAM ABL
     enddo
   enddo
   deallocate(u_era_tile, v_era_tile, p_proxy,t_era_tile,rate_uv_tile,rate_t_tile, &
-             du_tile,dv_tile,dt_tile,tke_bl_tile,wind_constraint_tile)
+             du_tile,dv_tile,dt_tile,tke_bl_tile,wind_constraint_tile,rate_v_tile,constraint_v_tile)
 !$OMP END PARALLEL
 
   CONTAINS

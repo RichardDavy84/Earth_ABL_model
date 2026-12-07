@@ -1347,17 +1347,18 @@ c***********************************************************************
       SUBROUTINE coeffi(a,alfa,b,beta,c,d,e,ep,p,q,qi,t,u,v,uw,vw,
      1 dedzm,dedzt,kh,km,tld,wa,ipvt,nj,nv,wind_fix_top,
      2 temp_fix_top,u_era,v_era,theta_era,rate_uv,rate_t,rate_q,
-     3 q2m_target)
+     3 q2m_target,wind_constraint)
 c     1           dedzt,rnet,kh,km,tld,zm,wa,wlo,ipvt,nj,nv,nw)
 
       USE physics_vars, only: alpha, betag, deta, ds, fc, ug, vg, zero
+      USE wind_nudging, only: blend_constraint_row
 
       IMPLICIT none
 c      INTEGER nj,nv,nw,ipvt(nv)
       INTEGER nj,nv,ipvt(nv),wind_fix_top
       INTEGER temp_fix_top
       REAL u_era(nj),v_era(nj),theta_era(nj),rate_uv(nj),
-     1     rate_t(nj),rate_q(nj),q2m_target
+     1     rate_t(nj),rate_q(nj),q2m_target,wind_constraint(nj)
 c      REAL a(nv,nv),alfa(nj,nv,nv),b(nv,nv),beta(nj,nv),c(nv,nv),d(nv)
       REAL a(nv,nv),alfa(nj,nv,nv),b(nv,nv),beta(nj,nv),c(nv,nv),
      1     d(nv)
@@ -1645,6 +1646,12 @@ c     Implicit ERA5 relaxation: positive diagonal coefficients.
       d(6)=e(j)/ds-(1.-rdis)*ep(j)+(1.-rdif)*dedzt(j)
      1               *.5*( (km(jp)+km(j))*dedzm(jp)*(e(jp)-e(j))
      2                   -(km(j)+km(jm))*dedzm(j)* (e(j)-e(jm)) )/deta2
+c     Smoothly replace momentum rows, not the solved wind profiles.
+c     w=0 retains the physical equation; w=1 prescribes ERA5 exactly.
+      call blend_constraint_row(a(1,:),b(1,:),c(1,:),d(1),1,
+     1     wind_constraint(j),1./ds,u_era(j))
+      call blend_constraint_row(a(2,:),b(2,:),c(2,:),d(2),2,
+     1     wind_constraint(j),1./ds,v_era(j))
 c
         call factor(alfa,beta,wa,ipvt,j,nj,a,b,c,d,nv)
  500  continue
@@ -1796,12 +1803,10 @@ c     ERA5 Dirichlet wind condition if the top is in the free
 c     atmosphere and within the supplied ERA5 pressure range.
 c     Otherwise retain the original zero-shear boundary.
       if (wind_fix_top.eq.1) then
-         a(1,1)=zero
-         b(1,1)=1.
-         d(1)=u_era(nj)
-         a(2,2)=zero
-         b(2,2)=1.
-         d(2)=v_era(nj)
+         call blend_constraint_row(a(1,:),b(1,:),c(1,:),d(1),1,
+     1        wind_constraint(nj),dedzt(nj-1)/deta,u_era(nj))
+         call blend_constraint_row(a(2,:),b(2,:),c(2,:),d(2),2,
+     1        wind_constraint(nj),dedzt(nj-1)/deta,v_era(nj))
       endif
       if (temp_fix_top.eq.1) then
          a(3,3)=zero

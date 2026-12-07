@@ -47,3 +47,36 @@ forcing files. No full model validation has been completed. Compare
 against experiment/bl-relative-ug-vg-20261201 with identical constant
 forcing and SIC, then test opening/refreezing leads. Inactive tile
 profiles may be stale; mask them using category area.
+
+
+## Wind-profile regression (2026-12-07)
+
+The original UG/VG experiment prescribed ERA5 U/V above the smooth
+transition. Finite 90-minute nudging replaced that prescription,
+while the single BL-relative geostrophic proxy continued to drive the
+entire momentum column. Even constant ERA5 forcing can then produce
+a non-ERA5 steady-state wind profile because the geostrophic proxy
+does not represent the vertically varying pressure-gradient force.
+
+Restore the original free-air wind constraint inside the implicit
+solver (not a post-solve overwrite). For valid paired ERA5 winds and
+nudge_level=0, blend each momentum row with an ERA5 prescribed-value
+row using the existing cubic weight: zero within the highest active
+bulk-Ri BL, one above the transition. In the transition blend the
+finite-nudged physical equation with the constraint, scaled by 1/dt.
+The top wind boundary similarly blends from zero shear to ERA5.
+Missing/out-of-range targets cannot activate the constraint; the weak
+1000-hPa fallback is unchanged. Temperature retains finite relaxation.
+If the BL/transition reaches the model top, there is no fully
+constrained free-atmospheric interior; do not force the BL shallower.
+
+Met.nc: wind_constraint gives the actual row weight (0--1);
+lambda_uv is the finite-rate component before row blending, not the
+total effective rate. nudge_du/dv include the constraint acceleration
+from the discrete momentum residual, except at boundary rows.
+No changes to UG/VG sampling, BL diagnosis, or surface physics.
+
+The full atmospheric model still requires a clean build and rerun.
+Compare the actual output ERA5 references, wind_constraint, blht_nudge,
+transition_width and simulated U/V before concluding that a plotted
+height-mapping error has been resolved.

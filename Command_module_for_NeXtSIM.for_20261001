@@ -37,7 +37,8 @@ c     1    sic, sit, snt, sst, !HCRadd
      1    wind_transition_m,
      1    gflux,lw_net,sw_net,h0,e0,u_Pa_to_z,v_Pa_to_z,
      1    p_ref,q2m_target,nudge_q2m,t_Pa_to_z,rate_uv,rate_t,
-     1    du_nudge,dv_nudge,dt_nudge,h_used,width_used,tke_blht)
+     1    du_nudge,dv_nudge,dt_nudge,h_used,width_used,tke_blht,
+     1    wind_constraint)
 
 c      SUBROUTINE Integrate_NeXtSIM_ABL(albedo,t700,u700,v700,t750,u750,
 c     1    v750,t775,u775,v775,t800,u800,v800,t825,u825,v825,t850,
@@ -75,7 +76,7 @@ C     3 wqi0, wt0
      3 wqi0, wt0, ug, vg, z0
       use wind_nudging, only: smooth_bl_weight,
      1          era5_sample,hydrostatic_profile,bulk_ri_height,
-     2          tke_height,bl_transition_width
+     2          tke_height,bl_transition_width,wind_constraint_weight
       use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
 
       IMPLICIT none
@@ -133,6 +134,7 @@ c      REAL*8 u_in,v_in
       REAL t_hPa(nplev),u_hPa(nplev),v_hPa(nplev),hPa(nplev)
       REAL t_Pa_to_z(nj),u_Pa_to_z(nj),v_Pa_to_z(nj),p_ref(nj)
       REAL rate_uv(nj),rate_t(nj),rate_q(nj),theta_ref(nj)
+      REAL wind_constraint(nj),diff_u,diff_v
       REAL du_nudge(nj),dv_nudge(nj),dt_nudge(nj)
       REAL q2m_target,h_used,width_used,tke_blht,weight,rate,p_h
       REAL surface_qsat
@@ -309,6 +311,7 @@ c==============Hydrostatic pressure and common reference profile
      1                                      wind_transition_m)
       width_used=wind_trans_width
       rate_uv=0.
+      wind_constraint=0.
       rate_t=0.
       rate_q=0.
       theta_ref=0.
@@ -337,6 +340,9 @@ c       Preserve weak nearest-level wind treatment below 1000 hPa.
      1      v_Pa_to_z(jj).gt.-9999.) then
           rate_uv(jj)=rate
           if (p_h.gt.1000.) rate_uv(jj)=1./(3600.*nudge_in_bl)
+          if (nudge_level.eq.0) wind_constraint(jj)=
+     1      wind_constraint_weight(zm(jj),blht_nudge,
+     2                             wind_trans_width,p_h)
         endif
         if (t_Pa_to_z(jj).gt.0.) then
           rate_t(jj)=rate
@@ -353,10 +359,10 @@ c     q2m constrains the closest interior atmospheric node, weakly.
 c     Independent ERA5 Dirichlet upper boundary conditions.
       wind_fix_top=0
       temp_fix_top=0
+c     Wind top boundary blends continuously from zero shear to ERA5.
+      if (wind_constraint(nj).gt.0.) wind_fix_top=1
       if (nudge_level.eq.0 .and. zm(nj).ge.
      1    blht_nudge+wind_trans_width) then
-        if (rate_uv(nj).gt.0. .and. p_ref(nj).le.100000.)
-     1    wind_fix_top=1
         if (rate_t(nj).gt.0.) temp_fix_top=1
       endif
 c     Top boundary row is not an atmospheric tendency equation.
@@ -381,7 +387,7 @@ c---------Calculating finite difference matrix and lu decomposition
         CALL coeffi(a,alfa,b,beta,c,d,e,ep,p,q,qi,theta,u,v,uw,vw,
      1       dedzm,dedzt,kh,km,tld,wa,ipvt,nj,nv,wind_fix_top,
      2       temp_fix_top,u_Pa_to_z,v_Pa_to_z,theta_ref,
-     3       rate_uv,rate_t,rate_q,q2m_target)
+     3       rate_uv,rate_t,rate_q,q2m_target,wind_constraint)
 
 c---------Solving tridiagonal equations
 c             psi(j,1) = u (j) mean velocity                           *
@@ -391,6 +397,27 @@ c             psi(j,4) = q (j) specific humidity                       *
 c             psi(j,5) = qi(j) icewater mixing ratio                   *
 c             psi(j,6) = e (j) turbulent kinetic energy (TKE)          *
         CALL solve(psi,alfa,beta,nv,nj)
+c     Diagnose the TOTAL wind constraint tendency from the original
+c     momentum balance, using the same implicit diffusion coefficients
+c     and geostrophic/Coriolis terms as coeffi. At exact constraints
+c     the residual is the imposed acceleration, not lambda*(ERA-u).
+        do j=2,nj-1
+          if (wind_constraint(j).gt.0.) then
+            diff_u=dedzm(j)/deta**2*
+     1         (km(j)*dedzt(j)*(psi(j+1,1)-psi(j,1))-
+     2          km(j-1)*dedzt(j-1)*(psi(j,1)-psi(j-1,1)))
+            diff_v=dedzm(j)/deta**2*
+     1         (km(j)*dedzt(j)*(psi(j+1,2)-psi(j,2))-
+     2          km(j-1)*dedzt(j-1)*(psi(j,2)-psi(j-1,2)))
+            du_nudge(j)=(psi(j,1)-u(j))/ds-
+     1                   fc*(psi(j,2)-vg)-diff_u
+            dv_nudge(j)=(psi(j,2)-v(j))/ds+
+     1                   fc*(psi(j,1)-ug)-diff_v
+          else
+            du_nudge(j)=rate_uv(j)*(u_Pa_to_z(j)-psi(j,1))
+            dv_nudge(j)=rate_uv(j)*(v_Pa_to_z(j)-psi(j,2))
+          endif
+        enddo
 c---------Updating the solution
         do 110 j=1,nj
           u(j)    =psi(j,1)
@@ -409,8 +436,6 @@ c---------Converting potential temperature to the temperature
 
 c     Diagnose implicit relaxation before phase adjustment.
       do j=2,nj-1
-        du_nudge(j)=rate_uv(j)*(u_Pa_to_z(j)-u(j))
-        dv_nudge(j)=rate_uv(j)*(v_Pa_to_z(j)-v(j))
         dt_nudge(j)=rate_t(j)*(t_Pa_to_z(j)-t(j))
       enddo
       if (temp_fix_top.eq.1) then

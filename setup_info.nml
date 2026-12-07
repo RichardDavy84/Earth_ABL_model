@@ -51,10 +51,10 @@
   use_d2m = 0,        ! this decides whether to use specific humidity directly from q2m, or to compute from d2m (formula from nextsim). ! Always set to 0 - function not working so now reads q2m after using build_q2m_from_d2m_slp.py
   nudge_q2m = 1,
   nudge_level = 0,
-  nudge_above_bl = 1.5, ! U, V, T: 90-min relaxation aloft
+  nudge_above_bl = 1.5, ! finite relaxation; U/V also constrained above transition
   nudge_in_bl = 5.0,    ! U, V, T: 5-hour relaxation within BL
   nudge_grad = 3,      ! legacy setting, now ignored by cubic blend
-  ! All three variables share this smooth height transition.
+  ! U/V blend to exact ERA5 above the transition; T remains finite.
   wind_transition_m = 200.0, ! cubic transition above tallest BL
   ug_ref_offset_m = 200.0  ! reference UG/VG winds Hmax + 200m
   ! n_p_levels = 12,

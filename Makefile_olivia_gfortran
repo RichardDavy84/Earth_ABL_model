@@ -62,7 +62,7 @@ $(OBJ_DIR)/%.o: %.for
 	
 # Extra module dependencies (because of USE statements) 
 $(OBJ_DIR)/Initialization_module_NeXtSIM.o: Initialization_module_NeXtSIM.for $(OBJ_DIR)/physics_vars.o
-$(OBJ_DIR)/Physics.o: Physics.for $(OBJ_DIR)/physics_vars.o
+$(OBJ_DIR)/Physics.o: Physics.for $(OBJ_DIR)/physics_vars.o $(OBJ_DIR)/wind_nudging.o
 $(OBJ_DIR)/Command_module_for_NeXtSIM.o: Command_module_for_NeXtSIM.for $(OBJ_DIR)/physics_vars.o $(OBJ_DIR)/wind_nudging.o 
 	$(FC) $(FFLAGS) $(OMPFLAG) $(MODFLAG)$(OBJ_DIR) -c $< -o $@	
 

@@ -7,7 +7,7 @@ module wind_nudging
   public :: smooth_bl_weight, bl_relative_ugvg
   public :: canonical_tile_fractions, max_active_bl, stress_bl_height
   public :: era5_sample, hydrostatic_profile, bulk_ri_height, tke_height
-  public :: bl_transition_width
+  public :: bl_transition_width, wind_constraint_weight, blend_constraint_row
 contains
   ! Interpolate the three-level span continuously on a stretched grid.
   pure real function bl_transition_width(z,h,minwidth) result(width)
@@ -233,6 +233,37 @@ contains
       w = x*x*(3.0-2.0*x)
     endif
   end function smooth_bl_weight
+
+  ! Restore the original free-atmosphere wind constraint. A smooth
+  ! weight blends the prognostic momentum equation into a prescribed
+  ! ERA5 wind row. Outside valid pressure coverage never constrain.
+  pure real function wind_constraint_weight(z,h,width,p_hpa) result(w)
+    real,intent(in)::z,h,width,p_hpa
+    w=0.
+    if (p_hpa<700. .or. p_hpa>1000.) return
+    w=smooth_bl_weight(z,h,width)
+  end function wind_constraint_weight
+
+  ! Blend one matrix equation with a prescribed value, using a
+  ! compatible row scale (1/dt for interior momentum). This stays
+  ! bounded even when the constraint becomes exact; no infinite rate.
+  pure subroutine blend_constraint_row(lo,diag,hi,rhs,component,w,scale,target)
+    real,intent(inout)::lo(:),diag(:),hi(:),rhs
+    integer,intent(in)::component
+    real,intent(in)::w,scale,target
+    if (w<=0.) return
+    if (w>=1.) then
+      lo=0.; diag=0.; hi=0.
+      diag(component)=scale
+      rhs=scale*target
+    else
+      lo=(1.-w)*lo
+      diag=(1.-w)*diag
+      hi=(1.-w)*hi
+      diag(component)=diag(component)+w*scale
+      rhs=(1.-w)*rhs+w*scale*target
+    endif
+  end subroutine blend_constraint_row
 
   ! Shared finite-rate cubic relaxation coefficient, used identically
   ! for U, V, and temperature on ERA5-covered levels. Blend the inverse

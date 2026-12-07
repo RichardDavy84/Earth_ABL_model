@@ -181,9 +181,9 @@ PROGRAM ABL
   REAL, DIMENSION(:,:), ALLOCATABLE :: ug_ref_z_out, ug_ref_p_out, ug_status_out
   REAL, DIMENSION(:), ALLOCATABLE :: p_proxy
   REAL, ALLOCATABLE :: t_era_tile(:,:), rate_uv_tile(:,:), rate_t_tile(:,:)
-  REAL, ALLOCATABLE :: du_tile(:,:), dv_tile(:,:), dt_tile(:,:)
+  REAL, ALLOCATABLE :: du_tile(:,:), dv_tile(:,:), dt_tile(:,:), wind_constraint_tile(:,:)
   REAL, ALLOCATABLE :: t_era_out(:,:,:), rate_uv_out(:,:,:), rate_t_out(:,:,:)
-  REAL, ALLOCATABLE :: du_out(:,:,:), dv_out(:,:,:), dt_out(:,:,:)
+  REAL, ALLOCATABLE :: du_out(:,:,:), dv_out(:,:,:), dt_out(:,:,:), wind_constraint_out(:,:,:)
   REAL, ALLOCATABLE :: bl_used(:,:), trans_used(:,:), tke_bl_out(:,:)
   REAL, ALLOCATABLE :: tke_bl_tile(:)
   REAL, ALLOCATABLE :: stress_bl_out(:,:)
@@ -373,9 +373,9 @@ PROGRAM ABL
   ALLOCATE(u_hPa,v_hPa,mold=t_hPa)
 
   ALLOCATE(u_Pa_to_z(mgr,ngr,nj))
-  ALLOCATE(v_Pa_to_z,t_era_out,rate_uv_out,rate_t_out,du_out,dv_out,dt_out,mold=u_Pa_to_z)
+  ALLOCATE(v_Pa_to_z,t_era_out,rate_uv_out,rate_t_out,du_out,dv_out,dt_out,wind_constraint_out,mold=u_Pa_to_z)
   ALLOCATE(bl_used,trans_used,tke_bl_out,stress_bl_out,mold=ustar)
-  t_era_out=-9999.; rate_uv_out=0.; rate_t_out=0.
+  t_era_out=-9999.; rate_uv_out=0.; rate_t_out=0.; wind_constraint_out=0.
   du_out=0.; dv_out=0.; dt_out=0.
   bl_used=-9999.; trans_used=-9999.; tke_bl_out=-9999.; stress_bl_out=-9999.
 
@@ -1192,7 +1192,8 @@ PROGRAM ABL
   call Met%add_var("u_from_ERA", "zm",units="m s-1",missing_value=-9999.)
   call Met%add_var("v_from_ERA", "zm",units="m s-1",missing_value=-9999.)
   call Met%add_var("t_from_ERA","zm",units="K",missing_value=-9999.)
-  call Met%add_var("lambda_uv","zm",units="s-1",long_name="Implicit U/V relaxation rate")
+  call Met%add_var("lambda_uv","zm",units="s-1",long_name="Finite U/V relaxation component before row blending")
+  call Met%add_var("wind_constraint","zm",units="1",long_name="ERA5 wind row constraint weight (1 = prescribed)")
   call Met%add_var("lambda_t","zm",units="s-1",long_name="Implicit temperature relaxation rate")
   call Met%add_var("nudge_du","zm",units="m s-2")
   call Met%add_var("nudge_dv","zm",units="m s-2")
@@ -1354,14 +1355,14 @@ PROGRAM ABL
 !$OMP& PRIVATE(tld_sum_cat, blht_sum_cat, rif_blht_sum_cat, stress_bl_tile, stress_bl_valid) &
 !$OMP& PRIVATE(u_era_tile, v_era_tile, blht_raw, p_proxy) &
 !$OMP& PRIVATE(t_era_tile, rate_uv_tile, rate_t_tile, du_tile, dv_tile, dt_tile, tke_bl_tile, ps_forcing) &
-!$OMP& PRIVATE(ug_column, vg_column, ug_p_ref, ug_z_ref) &
+!$OMP& PRIVATE(wind_constraint_tile, ug_column, vg_column, ug_p_ref, ug_z_ref) &
 !$OMP& PRIVATE(tile_fraction, fractions_ok, ug_proxy_status, sic_before) &
 !$OMP& PRIVATE(area_conc, slon, jd, ha, do_merge_columns) &
 !$OMP& FIRSTPRIVATE(time, merge_cnt, loaded_already)
 
   allocate(u_era_tile(nj,ncat), v_era_tile(nj,ncat), p_proxy(nj))
   allocate(t_era_tile(nj,ncat),rate_uv_tile(nj,ncat),rate_t_tile(nj,ncat), &
-           du_tile(nj,ncat),dv_tile(nj,ncat),dt_tile(nj,ncat),tke_bl_tile(ncat))
+           du_tile(nj,ncat),dv_tile(nj,ncat),dt_tile(nj,ncat),tke_bl_tile(ncat),wind_constraint_tile(nj,ncat))
   tid = omp_get_thread_num()
 
   !$OMP CRITICAL
@@ -1852,7 +1853,7 @@ PROGRAM ABL
                   u_era_tile(:,n_si), v_era_tile(:,n_si), p_proxy, q2m, nudge_q2m, &
                   t_era_tile(:,n_si),rate_uv_tile(:,n_si),rate_t_tile(:,n_si), &
                   du_tile(:,n_si),dv_tile(:,n_si),dt_tile(:,n_si), &
-                  bl_used(m,n),trans_used(m,n),tke_bl_tile(n_si))
+                  bl_used(m,n),trans_used(m,n),tke_bl_tile(n_si),wind_constraint_tile(:,n_si))
 !$OMP END CRITICAL(ABL_PHYSICS_STATE)
              
                 ! Keep the derived total thickness synchronized with sit/snt.
@@ -1882,6 +1883,7 @@ PROGRAM ABL
             u_Pa_to_z(m,n,:) = 0.
             v_Pa_to_z(m,n,:) = 0.
             t_era_out(m,n,:)=0.; rate_uv_out(m,n,:)=0.; rate_t_out(m,n,:)=0.
+            wind_constraint_out(m,n,:)=0.
             du_out(m,n,:)=0.; dv_out(m,n,:)=0.; dt_out(m,n,:)=0.; tke_bl_out(m,n)=0.
             t_sum_cat(:) = 0
             q_sum_cat(:) = 0
@@ -1920,6 +1922,7 @@ PROGRAM ABL
               v_Pa_to_z(m,n,:)=v_era_tile(:,n_si)
               t_era_out(m,n,:)=t_era_tile(:,n_si)
               rate_uv_out(m,n,:)=rate_uv_out(m,n,:)+area_conc*rate_uv_tile(:,n_si)
+              wind_constraint_out(m,n,:)=wind_constraint_tile(:,n_si)
               rate_t_out(m,n,:)=rate_t_out(m,n,:)+area_conc*rate_t_tile(:,n_si)
               du_out(m,n,:)=du_out(m,n,:)+area_conc*du_tile(:,n_si)
               dv_out(m,n,:)=dv_out(m,n,:)+area_conc*dv_tile(:,n_si)
@@ -2077,6 +2080,7 @@ PROGRAM ABL
           call Met%append_var("v_from_ERA", v_Pa_to_z)
           call Met%append_var("t_from_ERA", t_era_out)
           call Met%append_var("lambda_uv",rate_uv_out)
+          call Met%append_var("wind_constraint",wind_constraint_out)
           call Met%append_var("lambda_t",rate_t_out)
           call Met%append_var("nudge_du",du_out)
           call Met%append_var("nudge_dv",dv_out)
@@ -2203,7 +2207,7 @@ PROGRAM ABL
     enddo
   enddo
   deallocate(u_era_tile, v_era_tile, p_proxy,t_era_tile,rate_uv_tile,rate_t_tile, &
-             du_tile,dv_tile,dt_tile,tke_bl_tile)
+             du_tile,dv_tile,dt_tile,tke_bl_tile,wind_constraint_tile)
 !$OMP END PARALLEL
 
   CONTAINS

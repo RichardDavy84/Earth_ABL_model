@@ -2,7 +2,8 @@ program test_wind_nudging
   use wind_nudging, only: era5_wind_alpha,bl_relative_ugvg, &
                            smooth_bl_weight,era5_temperature_alpha, &
                            canonical_tile_fractions,max_active_bl,stress_bl_height, &
-                           bl_transition_width,era5_sample,hydrostatic_profile,bulk_ri_height
+                           bl_transition_width,era5_sample,hydrostatic_profile,bulk_ri_height, &
+                           wind_constraint_weight,blend_constraint_row
   implicit none
   real :: weak, mid, strong, t_weak, t_strong, t_mid, t_step
   real :: zsample
@@ -11,6 +12,7 @@ program test_wind_nudging
   integer :: k, status
   real :: frac(3), frac1(1), zt_test(5), uw_test(5), vw_test(5)
   logical :: ok
+  real :: rowlo(2),rowdiag(2),rowhi(2),rhs
   weak = 1.0 - exp(-10.0 / (5.0 * 3600.0))
   strong = 1.0 - exp(-10.0 / (1.5 * 3600.0))
   mid = 1.0 - exp(-10.0 * &
@@ -187,6 +189,26 @@ program test_wind_nudging
               10.+100.*0.25/(9.807/300.*15.*100./100.))
   call expect(bulk_ri_height([0.,10.,110.],[260.,-9999.,260.], &
               [0.,0.,0.],[0.,1.,4.],[0.,0.,0.]),-1.)
+  ! Regression: smooth constraint at BL top, transition and free air.
+  call expect(wind_constraint_weight(1000.,1000.,200.,900.),0.)
+  call expect(wind_constraint_weight(1100.,1000.,200.,900.),0.5)
+  call expect(wind_constraint_weight(1200.,1000.,200.,900.),1.)
+  call expect(wind_constraint_weight(1500.,1000.,200.,699.),0.)
+  call expect(wind_constraint_weight(1500.,1000.,200.,1001.),0.)
+  ! Momentum row has diffusion and cross-Coriolis coefficients.
+  rowlo=[-0.2,0.]; rowdiag=[0.5,-0.001]; rowhi=[-0.2,0.]; rhs=0.4
+  call blend_constraint_row(rowlo,rowdiag,rowhi,rhs,1,0.,0.1,3.)
+  call expect(rowdiag(2),-0.001)
+  call expect(rhs,0.4)
+  call blend_constraint_row(rowlo,rowdiag,rowhi,rhs,1,0.5,0.1,3.)
+  call expect(rowlo(1),-0.1)
+  call expect(rowdiag(1),0.3)
+  call expect(rowdiag(2),-0.0005)
+  call expect(rhs,0.35)
+  call blend_constraint_row(rowlo,rowdiag,rowhi,rhs,1,1.,0.1,3.)
+  call expect(sum(abs(rowlo))+sum(abs(rowhi)),0.)
+  call expect(rowdiag(2),0.)
+  call expect(rhs/rowdiag(1),3.)
   print *, "PASS: ERA5 relaxation, proxy, tile fraction, BL height and interpolation tests"
 contains
   subroutine expect(actual, expected)

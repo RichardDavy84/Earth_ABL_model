@@ -542,11 +542,12 @@ c     retain the fluxes used over this step. No post-solve nudging.
       wt0=wt(1)
       wq0=wq(1)
       wqi0=wqi(1)
-c     Bulk Richardson depth is now the primary BL height.
-      blht=bulk_ri_height(zm,theta,q,u,v)
-c     Retain rif_blht as a compatibility alias of the primary depth.
-      rif_blht=blht
-      tke_blht=tke_height(zt,e)
+c     Surface-connected TKE depth controls the next forcing step.
+c     Cap unresolved depth at the highest physical mean-variable node.
+      tke_blht=min(zm(nj),tke_height(zt,e))
+      blht=tke_blht
+c     Bulk Ri remains a separately calculated comparison diagnostic.
+      rif_blht=bulk_ri_height(zm,theta,q,u,v)
 
 c++++++++++++++ Calculating dust dynamics
 c      CALL Dust(ir,nj,ustar,zm,ttd,tvis,Conc1,Km,t,taur

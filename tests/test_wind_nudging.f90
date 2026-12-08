@@ -3,6 +3,7 @@ program test_wind_nudging
                            smooth_bl_weight,era5_temperature_alpha, &
                            canonical_tile_fractions,max_active_bl,stress_bl_height, &
                            bl_transition_width,era5_sample,hydrostatic_profile,bulk_ri_height, &
+                           tke_height,mean_active_bl, &
                            wind_constraint_weight,blend_constraint_row,era5_reference_pressure, &
                            wind_relaxation_rate,wind_tau_in_seconds,wind_tau_above_seconds,era5_wind_target
   implicit none
@@ -180,7 +181,7 @@ program test_wind_nudging
   call expect(era5_sample(980.,[1000.,975.],[0.,-9999.],-100.,100.),-9999.)
   call hydrostatic_profile(100000.,[0.,100.,200.],[270.,270.,270.],[0.,0.,0.],p_pa)
   if (abs(p_pa(3)-100000.*exp(-9.81*200./(287.*270.)))>2.) error stop "Hydrostatic profile"
-  ! Default bulk Ri diagnostic: neutral/unstable profiles reach top.
+  ! Comparison bulk Ri diagnostic: neutral/unstable profiles reach top.
   call expect(bulk_ri_height([0.,10.,110.],[260.,260.,260.], &
               [0.,0.,0.],[0.,1.,4.],[0.,0.,0.]),110.)
   call expect(bulk_ri_height([0.,10.,110.],[260.,260.,259.], &
@@ -232,6 +233,16 @@ program test_wind_nudging
   call expect(sample_wind,3.2)
   call era5_wind_target(960.,990.,[1000.,975.,950.],[99.,2.,-9999.],sample_wind,lowest)
   call expect(sample_wind,-9999.)
+  ! Surface-connected turbulence: ignore a detached TKE maximum aloft.
+  call expect(tke_height([1.,11.,21.,31.,41.],[1.,0.05,0.01,0.8,0.8]),11.)
+  ! Numerical TKE floor must be reachable even with tiny surface TKE.
+  call expect(tke_height([1.,11.,21.,31.,41.],[1.e-6,1.e-7,1.e-7,1.e-7,1.e-7]),11.)
+  call expect(tke_height([1.,11.,21.,31.,41.],[1.e-7,1.e-7,1.e-7,1.e-7,1.e-7]),0.)
+  call expect(tke_height([1.,11.,21.,31.,41.],[1.,0.5,0.5,0.5,0.]),41.)
+  call expect(tke_height([1.,11.,21.,31.,41.],[1.,-9999.,0.5,0.5,0.]),-1.)
+  call expect(mean_active_bl([0.75,0.25,0.],[100.,500.,-9999.]),200.)
+  call expect(mean_active_bl([0.75,0.25,0.],[100.,-9999.,200.]),-9999.)
+  call expect(max_active_bl([0.75,0.25,0.],[100.,500.,-9999.]),500.)
   print *, "PASS: ERA5 relaxation, proxy, tile fraction, BL height and interpolation tests"
 contains
   subroutine expect(actual, expected)

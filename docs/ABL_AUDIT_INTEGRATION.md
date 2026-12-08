@@ -124,3 +124,40 @@ Pressure levels beneath the ERA5 surface are also masked before U/V/T
 interpolation. In the uncovered lowest atmospheric layer, each valid
 wind component uses its first above-ground pressure level with the
 in-BL rate only; missing targets aloft are not filled.
+
+
+## Surface-connected TKE as the default BL depth (2026-12-08)
+
+Supersedes the earlier choice of bulk Ri as the forcing diagnostic.
+Use the first downward crossing of max(5% of lowest turbulent-level
+TKE, 1e-7 m2 s-2), on the staggered zt grid. The absolute threshold
+is the existing solver's TKE floor. A floor-only lowest level gives
+zero resolved surface-connected BL depth; ignore a detached turbulent
+layer above the first crossing. No crossing gives the physical model
+top, not the extrapolated last stress node. Invalid profiles trigger
+the existing all-weak-forcing fallback. This is a working diagnostic,
+not a validated universal definition of convective/stable BL depth.
+
+The maximum active TKE depth, with the existing asymmetric filter,
+controls wind/temperature nudging and the UG/VG proxy. No changes to
+wind timescales, ERA5 interpolation, pressure forcing, or merged design.
+
+All three definitions are written automatically in SRFV-ALL.nc (m):
+- blht, blht_tke: area-weighted TKE depth; blht_colN and blht_tke_colN
+  are identical per-tile depths.
+- blht_ri, rif_blht: area-weighted bulk Ri=0.25 depth; blht_ri_colN
+  is the per-tile depth. rif_blht is no longer an alias of blht.
+- blht_stress, blht_stress_colN: 5% momentum-stress depth.
+- blht_tke_max, blht_ri_max, blht_stress_max: raw maximum active depth
+  for each definition, before filtering.
+- blht_nudge, blht_next: actual current and next filtered TKE-based
+  forcing heights; transition_width is unchanged.
+Per-tile outputs are snapshots before merging, with inactive or invalid
+tiles marked -9999. Means and maxima are missing if an active tile
+has an invalid diagnosis; inactive tiles do not affect them.
+
+The 5% TKE reference is deliberately kept close to the previous
+comparison diagnostic. A convective TKE maximum can be elevated, and
+a relative threshold may still be sensitive to the closure or grid.
+Compare the three depths and vertical TKE, shear and stratification
+profiles for both summer and winter before treating TKE as validated.

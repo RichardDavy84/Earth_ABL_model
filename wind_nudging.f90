@@ -5,7 +5,7 @@ module wind_nudging
   private
   public :: era5_wind_alpha, era5_temperature_alpha
   public :: smooth_bl_weight, bl_relative_ugvg
-  public :: canonical_tile_fractions, max_active_bl, stress_bl_height
+  public :: canonical_tile_fractions, max_active_bl, stress_bl_height, mean_active_bl
   public :: era5_sample, hydrostatic_profile, bulk_ri_height, tke_height
   public :: bl_transition_width, wind_constraint_weight, blend_constraint_row
   public :: era5_reference_pressure, wind_relaxation_rate, era5_wind_target
@@ -162,7 +162,7 @@ contains
     enddo
   end subroutine hydrostatic_profile
 
-  ! Default BL diagnostic: first upward crossing of bulk Ri=0.25.
+  ! Comparison BL diagnostic: first upward crossing of bulk Ri=0.25.
   ! Reference the lowest atmospheric node, not the physical skin.
   ! Use virtual potential temperature and wind-vector differences.
   ! A 0.1 m/s velocity-difference floor avoids singular calm shear.
@@ -201,25 +201,57 @@ contains
     h=z(n)
   end function bulk_ri_height
 
-  ! TKE depth: first 5% crossing of reference lowest-level TKE.
+  ! Default BL depth: surface-connected TKE, first downward crossing.
+  ! Reference TKE at the lowest turbulent (staggered-grid) level.
+  ! Use the model TKE floor as a minimum threshold; floor-only
+  ! turbulence cannot be interpreted as a resolved mixing layer.
+  ! Ignore the extrapolated last stress node. No resolved crossing
+  ! means the layer may extend to the top. Invalid profile returns -1.
   pure real function tke_height(z,e) result(h)
+    use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
     real,intent(in)::z(:),e(:)
+    real,parameter::tke_floor=1.e-7
     real :: threshold
-    integer :: k
+    integer :: k,n
     h=-1.
-    if (e(1)<=1.e-7) then
+    n=size(z)
+    if (n<3 .or. size(e)/=n) return
+    if (.not.all(ieee_is_finite(z))) return
+    if (.not.all(ieee_is_finite(e(1:n-1)))) return
+    if (any(z(2:n)<=z(1:n-1)) .or. any(e(1:n-1)<0.)) return
+    if (e(1)<=tke_floor) then
       h=0.
       return
     endif
-    threshold=0.05*e(1)
-    do k=2,size(z)-1
+    threshold=max(0.05*e(1),tke_floor)
+    do k=2,n-1
       if (e(k-1)>threshold .and. e(k)<=threshold) then
         h=z(k-1)+(z(k)-z(k-1))*(e(k-1)-threshold)/(e(k-1)-e(k))
         return
       endif
     enddo
-    h=z(size(z))
+    h=z(n)
   end function tke_height
+
+  ! Area mean of a diagnostic, using only positive-area tiles.
+  ! An invalid active tile invalidates the mean instead of silently
+  ! treating a missing depth as zero. Output missing value is -9999.
+  pure real function mean_active_bl(fractions,heights) result(h)
+    use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
+    real,intent(in)::fractions(:),heights(:)
+    real::total
+    integer::k
+    h=-9999.
+    if (size(fractions)/=size(heights)) return
+    if (.not.all(ieee_is_finite(fractions)) .or. any(fractions<0.)) return
+    total=0.
+    do k=1,size(fractions)
+      if (fractions(k)<=0.) cycle
+      if (.not.ieee_is_finite(heights(k)) .or. heights(k)<0.) return
+      total=total+fractions(k)*heights(k)
+    enddo
+    if (sum(fractions)>0.) h=total/sum(fractions)
+  end function mean_active_bl
 
   ! One canonical set of area weights. The last tiled category is
   ! open water, whose fraction is the residual of the ice fractions.

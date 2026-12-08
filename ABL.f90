@@ -29,7 +29,7 @@ PROGRAM ABL
   use mod_io
   use physics_vars, only: ztop, rlb, ct_atmos
   use wind_nudging, only: bl_relative_ugvg, canonical_tile_fractions, max_active_bl, &
-      era5_sample, hydrostatic_profile, stress_bl_height, era5_reference_pressure
+      era5_sample, hydrostatic_profile, stress_bl_height, era5_reference_pressure, mean_active_bl
 
   !-------------! Inputs needed are:
   !.  albedo - Surface albedo
@@ -188,8 +188,9 @@ PROGRAM ABL
   REAL, ALLOCATABLE :: bl_used(:,:), trans_used(:,:), tke_bl_out(:,:)
   REAL, ALLOCATABLE :: tke_bl_tile(:)
   REAL, ALLOCATABLE :: stress_bl_out(:,:)
-  REAL :: stress_bl_tile
-  LOGICAL :: stress_bl_valid
+  REAL, ALLOCATABLE :: tke_bl_by_cat(:,:,:), ri_bl_by_cat(:,:,:), stress_bl_by_cat(:,:,:)
+  REAL, ALLOCATABLE :: tke_bl_max_out(:,:), ri_bl_max_out(:,:), stress_bl_max_out(:,:)
+  CHARACTER(len=1) :: bl_cat_id
   REAL, PARAMETER :: blht_decay_seconds = 300.0
   INTEGER :: nudge_grad
   INTEGER :: print_out
@@ -368,7 +369,9 @@ PROGRAM ABL
     wt_sum_cat,wq_sum_cat,wqi_sum_cat,km_sum_cat,kh_sum_cat,p_sum_cat,tld_sum_cat,mold=u_sum_cat)
   ALLOCATE(blht_each_cat(mgr,ngr,ncat))
   ALLOCATE(rif_blht_each_cat,ustar_each_cat,ice_snow_thick,mold=blht_each_cat)
-  blht_each_cat = -1.
+  ALLOCATE(tke_bl_by_cat,ri_bl_by_cat,stress_bl_by_cat,mold=blht_each_cat)
+  blht_each_cat = -1.; rif_blht_each_cat=-1.
+  tke_bl_by_cat=-9999.; ri_bl_by_cat=-9999.; stress_bl_by_cat=-9999.
 
   ALLOCATE(t_hPa(mgr,ngr,nplev))
   ALLOCATE(u_hPa,v_hPa,mold=t_hPa)
@@ -377,6 +380,9 @@ PROGRAM ABL
   ALLOCATE(v_Pa_to_z,t_era_out,rate_uv_out,rate_t_out,du_out,dv_out,dt_out,wind_constraint_out, &
            rate_v_out,constraint_v_out,p_ref_out,mold=u_Pa_to_z)
   ALLOCATE(bl_used,trans_used,tke_bl_out,stress_bl_out,mold=ustar)
+  ALLOCATE(tke_bl_max_out,ri_bl_max_out,stress_bl_max_out,mold=ustar)
+  tke_bl_max_out=-9999.; ri_bl_max_out=-9999.; stress_bl_max_out=-9999.
+  blht=-9999.; rif_blht=-9999.
   t_era_out=-9999.; rate_uv_out=0.; rate_t_out=0.; wind_constraint_out=0.
   rate_v_out=0.; constraint_v_out=0.; p_ref_out=-9999.
   du_out=0.; dv_out=0.; dt_out=0.
@@ -1133,24 +1139,28 @@ PROGRAM ABL
   call srfv_all%add_var("kh",units="m2 s-1")
 ! call srfv_all%add_var("1/LO")
   call srfv_all%add_var("T0",units="K")
-  call srfv_all%add_var("blht",units="m",long_name="Area mean bulk Richardson BL height (Ri=0.25)")
+  call srfv_all%add_var("blht",units="m",long_name="Area mean surface-connected TKE BL depth",missing_value=-9999.)
   call srfv_all%add_var("blht_nudge",long_name="BL threshold actually used in current solve",units="m")
   call srfv_all%add_var("blht_next",long_name="Filtered BL threshold for next solve",units="m")
   call srfv_all%add_var("transition_width",units="m")
-  call srfv_all%add_var("blht_tke",long_name="Area mean TKE-based BL depth",units="m")
+  call srfv_all%add_var("blht_tke",long_name="Area mean surface-connected TKE BL depth",units="m",missing_value=-9999.)
+  call srfv_all%add_var("blht_ri",long_name="Area mean bulk Richardson BL depth (Ri=0.25)",units="m",missing_value=-9999.)
+  call srfv_all%add_var("blht_tke_max",long_name="Raw maximum active TKE BL depth",units="m",missing_value=-9999.)
+  call srfv_all%add_var("blht_ri_max",long_name="Raw maximum active bulk Richardson BL depth",units="m",missing_value=-9999.)
+  call srfv_all%add_var("blht_stress_max",long_name="Raw maximum active stress BL depth",units="m",missing_value=-9999.)
   call srfv_all%add_var("ug_proxy",units="m s-1")
   call srfv_all%add_var("vg_proxy",units="m s-1")
   call srfv_all%add_var("ug_ref_z",units="m")
   call srfv_all%add_var("ug_ref_p_hpa",units="hPa")
   call srfv_all%add_var("ug_proxy_status")
-  call srfv_all%add_var("blht_col1",units="m")
-  if (ncat.gt.1) then
-      call srfv_all%add_var("blht_col2",units="m")
-      if (ncat.gt.2) then
-          call srfv_all%add_var("blht_col3",units="m")
-      endif
-  endif
-  call srfv_all%add_var("rif_blht",units="m",long_name="Compatibility alias of blht (bulk Ri=0.25)")
+  do n_si=1,ncat
+    write(bl_cat_id,'(I1)') n_si
+    call srfv_all%add_var("blht_col"//bl_cat_id,units="m",long_name="Primary TKE BL depth",missing_value=-9999.)
+    call srfv_all%add_var("blht_tke_col"//bl_cat_id,units="m",long_name="TKE BL depth",missing_value=-9999.)
+    call srfv_all%add_var("blht_ri_col"//bl_cat_id,units="m",long_name="Bulk Ri BL depth (Ri=0.25)",missing_value=-9999.)
+    call srfv_all%add_var("blht_stress_col"//bl_cat_id,units="m",long_name="5 percent stress BL depth",missing_value=-9999.)
+  enddo
+  call srfv_all%add_var("rif_blht",units="m",long_name="Alias of blht_ri (bulk Ri=0.25)",missing_value=-9999.)
   call srfv_all%add_var("blht_stress",units="m",long_name="Area mean 5 percent stress BL height",missing_value=-9999.)
 !  print *, "Initialised srfv "
 
@@ -1359,7 +1369,7 @@ PROGRAM ABL
 !$OMP& PRIVATE(tint, sdlw, sdsw, q2m) &
 !$OMP& PRIVATE(u_sum_cat, v_sum_cat, t_sum_cat, q_sum_cat, qi_sum_cat, e_sum_cat, ep_sum_cat) &
 !$OMP& PRIVATE(uw_sum_cat, vw_sum_cat, km_sum_cat, kh_sum_cat, ustar_sum_cat, p_sum_cat) &
-!$OMP& PRIVATE(tld_sum_cat, blht_sum_cat, rif_blht_sum_cat, stress_bl_tile, stress_bl_valid) &
+!$OMP& PRIVATE(tld_sum_cat, blht_sum_cat, rif_blht_sum_cat) &
 !$OMP& PRIVATE(u_era_tile, v_era_tile, blht_raw, p_proxy) &
 !$OMP& PRIVATE(t_era_tile, rate_uv_tile, rate_t_tile, du_tile, dv_tile, dt_tile, tke_bl_tile, ps_forcing) &
 !$OMP& PRIVATE(wind_constraint_tile, constraint_v_tile, rate_v_tile, reference_ok, z_extra) &
@@ -1797,8 +1807,9 @@ PROGRAM ABL
             tld_sum_cat(:) = 0
             blht_sum_cat = 0
             rif_blht_sum_cat = 0
-            stress_bl_out(m,n)=0.
-            stress_bl_valid=.true.
+            tke_bl_by_cat(m,n,:)=-9999.
+            ri_bl_by_cat(m,n,:)=-9999.
+            stress_bl_by_cat(m,n,:)=-9999.
 
             ! Refresh after any interactive melting changed the areas.
             call canonical_tile_fractions(sic(m,n,:),do_tiling.ne.0,tile_fraction,fractions_ok)
@@ -1824,13 +1835,13 @@ PROGRAM ABL
               du_out(m,n,:)=du_out(m,n,:)+area_conc*du_tile(:,n_si)
               dv_out(m,n,:)=dv_out(m,n,:)+area_conc*dv_tile(:,n_si)
               dt_out(m,n,:)=dt_out(m,n,:)+area_conc*dt_tile(:,n_si)
-              tke_bl_out(m,n)=tke_bl_out(m,n)+area_conc*tke_bl_tile(n_si)
-              stress_bl_tile=stress_bl_height(zt,uw_each_cat(m,n,:,n_si),vw_each_cat(m,n,:,n_si))
-              if (stress_bl_tile<0.) then
-                stress_bl_valid=.false.
-              else
-                stress_bl_out(m,n)=stress_bl_out(m,n)+area_conc*stress_bl_tile
-              endif
+              ! Snapshot each diagnostic before the merged experiment
+              ! overwrites column fields. Inactive/invalid tiles stay missing.
+              if (blht_each_cat(m,n,n_si)>=0.) tke_bl_by_cat(m,n,n_si)=blht_each_cat(m,n,n_si)
+              if (rif_blht_each_cat(m,n,n_si)>=0.) ri_bl_by_cat(m,n,n_si)=rif_blht_each_cat(m,n,n_si)
+              stress_bl_by_cat(m,n,n_si)=min(zm(nj), &
+                stress_bl_height(zt,uw_each_cat(m,n,:,n_si),vw_each_cat(m,n,:,n_si)))
+              if (stress_bl_by_cat(m,n,n_si)<0.) stress_bl_by_cat(m,n,n_si)=-9999.
               t_sum_cat = t_sum_cat + t_each_cat(m,n,:,n_si)*area_conc
               q_sum_cat = q_sum_cat + q_each_cat(m,n,:,n_si)*area_conc
               qi_sum_cat = qi_sum_cat + qi_each_cat(m,n,:,n_si)*area_conc
@@ -1846,16 +1857,22 @@ PROGRAM ABL
               ustar_sum_cat = ustar_sum_cat + ustar_each_cat(m,n,n_si)*area_conc
               p_sum_cat = p_sum_cat + p_each_cat(m,n,:,n_si)*area_conc
               tld_sum_cat = tld_sum_cat + tld_each_cat(m,n,:,n_si)*area_conc
-              blht_sum_cat = blht_sum_cat + blht_each_cat(m,n,n_si)*area_conc
-              rif_blht_sum_cat = rif_blht_sum_cat + rif_blht_each_cat(m,n,n_si)*area_conc
-
-              ! blht_max(m,n) = MAX(blht_max(m,n), blht_each_cat(m,n,n_si))
+              ! BL depths are aggregated below using validity-aware weights.
             enddo
       
-            ! Use exactly the same areas as the pressure and output means.
-            if (.not.stress_bl_valid) stress_bl_out(m,n)=-9999.
-            ! Primary BL height is bulk Ri; stress/TKE are diagnostic only.
-            blht_raw=max_active_bl(tile_fraction,blht_each_cat(m,n,:))
+            ! Each definition is evaluated for the same active tiles.
+            tke_bl_out(m,n)=mean_active_bl(tile_fraction,tke_bl_by_cat(m,n,:))
+            rif_blht_sum_cat=mean_active_bl(tile_fraction,ri_bl_by_cat(m,n,:))
+            stress_bl_out(m,n)=mean_active_bl(tile_fraction,stress_bl_by_cat(m,n,:))
+            blht_sum_cat=tke_bl_out(m,n)
+            ! TKE alone controls nudging and the UG/VG sampling height.
+            blht_raw=max_active_bl(tile_fraction,tke_bl_by_cat(m,n,:))
+            tke_bl_max_out(m,n)=blht_raw
+            ri_bl_max_out(m,n)=max_active_bl(tile_fraction,ri_bl_by_cat(m,n,:))
+            stress_bl_max_out(m,n)=max_active_bl(tile_fraction,stress_bl_by_cat(m,n,:))
+            if (tke_bl_max_out(m,n)<0.) tke_bl_max_out(m,n)=-9999.
+            if (ri_bl_max_out(m,n)<0.) ri_bl_max_out(m,n)=-9999.
+            if (stress_bl_max_out(m,n)<0.) stress_bl_max_out(m,n)=-9999.
             if (blht_raw.ge.0.) then
               if (blht_max(m,n).gt.0.) then
                 ! Follow increasing BLH immediately; smooth decreases.
@@ -1925,18 +1942,22 @@ PROGRAM ABL
           call srfv_all%append_var("blht_next", blht_max)
           call srfv_all%append_var("transition_width", trans_used)
           call srfv_all%append_var("blht_tke", tke_bl_out)
+          call srfv_all%append_var("blht_ri", rif_blht)
+          call srfv_all%append_var("blht_tke_max",tke_bl_max_out)
+          call srfv_all%append_var("blht_ri_max",ri_bl_max_out)
+          call srfv_all%append_var("blht_stress_max",stress_bl_max_out)
           call srfv_all%append_var("ug_proxy", ug_proxy_out)
           call srfv_all%append_var("vg_proxy", vg_proxy_out)
           call srfv_all%append_var("ug_ref_z", ug_ref_z_out)
           call srfv_all%append_var("ug_ref_p_hpa", ug_ref_p_out)
           call srfv_all%append_var("ug_proxy_status", ug_status_out)
-          call srfv_all%append_var("blht_col1", blht_each_cat(:,:,1))
-          if (ncat.gt.1) then
-              call srfv_all%append_var("blht_col2", blht_each_cat(:,:,2))
-              if (ncat.gt.2) then
-                  call srfv_all%append_var("blht_col3", blht_each_cat(:,:,3))
-              endif
-          endif
+          do n_si=1,ncat
+              write(bl_cat_id,'(I1)') n_si
+              call srfv_all%append_var("blht_col"//bl_cat_id,tke_bl_by_cat(:,:,n_si))
+              call srfv_all%append_var("blht_tke_col"//bl_cat_id,tke_bl_by_cat(:,:,n_si))
+              call srfv_all%append_var("blht_ri_col"//bl_cat_id,ri_bl_by_cat(:,:,n_si))
+              call srfv_all%append_var("blht_stress_col"//bl_cat_id,stress_bl_by_cat(:,:,n_si))
+          enddo
           call srfv_all%append_var("rif_blht", rif_blht)
           call srfv_all%append_var("blht_stress", stress_bl_out)
 

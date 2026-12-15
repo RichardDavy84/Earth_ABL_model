@@ -174,7 +174,7 @@ discrete ERA5 pressure levels (for nudge_level=0).
   four times the largest model height interval), independent of BL
   height. Older 200 m namelists get the new minimum.
 - The interior momentum equations retain diffusion, Coriolis and
-  finite ERA5 relaxation. Cubic interpolation of 1/3600 and 1/300
+  finite ERA5 relaxation. Cubic interpolation of 1/5400 and 1/1800
   s^-1; no exact prescribed-value interior rows. Previously the row
   blend implied an extra rate proportional to w/(1-w), diverging
   at the upper end of the transition.
@@ -182,8 +182,8 @@ discrete ERA5 pressure levels (for nudge_level=0).
   Temperature top boundary is unchanged. Pressure coverage masks
   and independent U/V targets are unchanged.
 - Raw TKE depth is unchanged. The maximum active BL height used
-  by nudging and UG/VG is filtered exponentially with 15 min for
-  growth and 30 min for decay. Startup begins at model top, matching
+  by nudging and UG/VG is filtered exponentially with the same 30 min
+  timescale for growth and decay. Startup begins at model top, matching
   the original initial all-weak forcing. Invalid raw heights approach
   the top smoothly. Newly active categories retain the immediate
   conservative all-weak reset.
@@ -199,3 +199,16 @@ Tradeoff: strong but finite relaxation does not guarantee exact
 free-air ERA5 agreement, and a short lag can allow some stronger
 forcing into a rapidly growing physical BL. The 5% TKE diagnostic
 itself is unchanged. Validate both stable and convective cases.
+
+
+### Revised working timescales (2026-12-15)
+
+Wind relaxation is 90 min within the highest ABL and 30 min above
+its transition. The forcing-height lag is 30 min in both directions.
+These supersede all earlier wind and BL-filter timescales above.
+The weaker, less contrasted relaxation is intended to reduce sensitivity
+to movements of the forcing height while allowing local surface response.
+Temperature/q2m settings, raw TKE diagnosis, geometric width, ERA5 targets
+and the upper boundary treatment are unchanged. The wind defaults are
+compiled constants; no namelist edits are required. Full-model validation
+is still needed, especially to assess residual free-air wind errors.

@@ -3,7 +3,7 @@ program test_wind_nudging
                            smooth_bl_weight,era5_temperature_alpha, &
                            canonical_tile_fractions,max_active_bl,stress_bl_height, &
                            bl_transition_width,era5_sample,hydrostatic_profile,bulk_ri_height, &
-                           tke_height,mean_active_bl,filtered_forcing_height,bl_rise_seconds,bl_fall_seconds, &
+                           tke_height,mean_active_bl,filtered_forcing_height,bl_filter_seconds, &
                            wind_constraint_weight,blend_constraint_row,era5_reference_pressure, &
                            wind_relaxation_rate,wind_tau_in_seconds,wind_tau_above_seconds,era5_wind_target
   implicit none
@@ -243,10 +243,18 @@ program test_wind_nudging
   call expect(mean_active_bl([0.75,0.25,0.],[100.,500.,-9999.]),200.)
   call expect(mean_active_bl([0.75,0.25,0.],[100.,-9999.,200.]),-9999.)
   call expect(max_active_bl([0.75,0.25,0.],[100.,500.,-9999.]),500.)
+  ! Check the agreed defaults independently of their implementation.
+  call expect(wind_tau_in_seconds,5400.)
+  call expect(wind_tau_above_seconds,1800.)
+  call expect(bl_filter_seconds,1800.)
+  if (abs(wind_relaxation_rate(500.,1000.,400.,900.)-1./5400.)>1.e-9) &
+      error stop 'Incorrect in-BL wind relaxation'
+  if (abs(wind_relaxation_rate(1500.,1000.,400.,900.)-1./1800.)>1.e-9) &
+      error stop 'Incorrect free-air wind relaxation'
   ! Forcing height is continuous in both directions and respects dt.
   call expect(filtered_forcing_height(100.,1000.,2000.,0.),100.)
-  call expect(filtered_forcing_height(100.,1000.,2000.,bl_rise_seconds),1000.-900.*exp(-1.))
-  call expect(filtered_forcing_height(1000.,100.,2000.,bl_fall_seconds),100.+900.*exp(-1.))
+  call expect(filtered_forcing_height(100.,1000.,2000.,bl_filter_seconds),1000.-900.*exp(-1.))
+  call expect(filtered_forcing_height(1000.,100.,2000.,bl_filter_seconds),100.+900.*exp(-1.))
   call expect(filtered_forcing_height(100.,-1.,2000.,0.),100.)
   call expect(filtered_forcing_height(-1.,100.,2000.,0.),2000.)
   if (abs(filtered_forcing_height(100.,1000.,2000.,10.)- &

@@ -8,12 +8,11 @@ module wind_nudging
   public :: canonical_tile_fractions, max_active_bl, stress_bl_height, mean_active_bl
   public :: era5_sample, hydrostatic_profile, bulk_ri_height, tke_height
   public :: bl_transition_width, wind_constraint_weight, blend_constraint_row
-  public :: filtered_forcing_height, bl_rise_seconds, bl_fall_seconds
+  public :: filtered_forcing_height, bl_filter_seconds
   public :: era5_reference_pressure, wind_relaxation_rate, era5_wind_target
-  ! Wind-specific times: stronger than the original five-hour BL
-  ! relaxation, but still twelve times weaker than the free air.
-  real, parameter, public :: wind_tau_in_seconds=3600., wind_tau_above_seconds=300.
-  real, parameter :: bl_rise_seconds=900., bl_fall_seconds=1800.
+  ! Wind relaxation is three times stronger above the transition.
+  real, parameter, public :: wind_tau_in_seconds=5400., wind_tau_above_seconds=1800.
+  real, parameter :: bl_filter_seconds=1800.
 contains
   ! Fixed geometric width for a given model grid, independent of H.
   ! Resolve the transition with at least four intervals on the
@@ -25,12 +24,12 @@ contains
   end function bl_transition_width
 
   ! Filter forcing height, not raw diagnostic TKE height.
-  ! Exact first-order lag, faster for growth than decay.
+  ! Exact first-order lag, symmetric for growth and decay.
   ! Invalid diagnoses approach the conservative model top.
   pure real function filtered_forcing_height(previous,raw,top,dt) result(h)
     use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
     real,intent(in)::previous,raw,top,dt
-    real::old,target,tau
+    real::old,target
     old=top
     if (ieee_is_finite(previous)) then
       if (previous>=0.) old=min(top,previous)
@@ -39,9 +38,7 @@ contains
     if (ieee_is_finite(raw)) then
       if (raw>=0.) target=min(top,raw)
     endif
-    tau=bl_fall_seconds
-    if (target>old) tau=bl_rise_seconds
-    h=target+(old-target)*exp(-max(0.,dt)/tau)
+    h=target+(old-target)*exp(-max(0.,dt)/bl_filter_seconds)
     h=max(0.,min(top,h))
   end function filtered_forcing_height
 

@@ -51,10 +51,10 @@
   use_d2m = 0,        ! this decides whether to use specific humidity directly from q2m, or to compute from d2m (formula from nextsim). ! Always set to 0 - function not working so now reads q2m after using build_q2m_from_d2m_slp.py
   nudge_q2m = 1,
   nudge_level = 0,
-  nudge_above_bl = 1.5, ! temperature relaxation (hours); winds use 30 min aloft
-  nudge_in_bl = 5.0,    ! temperature/q2m relaxation (hours); winds use 90 min in BL
+  nudge_above_bl = 0.5, ! shared U/V/T relaxation above transition (hours)
+  nudge_in_bl = 1.5,    ! shared U/V/T relaxation within ABL (hours)
   nudge_grad = 3,      ! legacy setting, now ignored by cubic blend
-  ! All interior U/V nudging is finite (90 min to 30 min).
+  ! All interior U/V/T nudging is finite; q2m retains a separate 5 h relaxation.
   wind_transition_m = 400.0, ! fixed geometric width; at least 4 grid intervals
   ug_ref_offset_m = 200.0  ! reference UG/VG winds Hmax + 200m
   ! n_p_levels = 12,

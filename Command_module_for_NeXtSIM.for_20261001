@@ -77,8 +77,7 @@ C     3 wqi0, wt0
       use wind_nudging, only: smooth_bl_weight,
      1          era5_sample,hydrostatic_profile,bulk_ri_height,
      2          tke_height,bl_transition_width,
-     3          wind_relaxation_rate,era5_wind_target,
-     4          wind_tau_in_seconds
+     3          bl_relaxation_rate,era5_wind_target,q2m_tau_seconds
       use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
 
       IMPLICIT none
@@ -137,7 +136,7 @@ c      REAL*8 u_in,v_in
       REAL t_Pa_to_z(nj),u_Pa_to_z(nj),v_Pa_to_z(nj),p_ref(nj)
       REAL rate_uv(nj),rate_t(nj),rate_q(nj),theta_ref(nj)
       REAL wind_constraint(nj)
-      REAL rate_v(nj),constraint_v(nj),wind_rate
+      REAL rate_v(nj),constraint_v(nj),tau_in,tau_above
       REAL t_ref_levels(nplev)
       LOGICAL lowest_u,lowest_v
       REAL du_nudge(nj),dv_nudge(nj),dt_nudge(nj)
@@ -325,6 +324,9 @@ c==============Hydrostatic pressure and common reference profile
       du_nudge=0.
       dv_nudge=0.
       dt_nudge=0.
+c     One pair of namelist timescales in hours for U, V and theta.
+      tau_in=3600.*nudge_in_bl
+      tau_above=3600.*nudge_above_bl
       t_ref_levels=t_hPa
       where(hPa.gt.p_ref(1)/100.) t_ref_levels=-9999.
       do jj=1,nj
@@ -340,20 +342,18 @@ c==============Hydrostatic pressure and common reference profile
           if (hPa(hloc).ne.real(nudge_level)) cycle
         endif
         weight=smooth_bl_weight(zm(jj),blht_nudge,wind_trans_width)
-        rate=(1.-weight)/(3600.*nudge_in_bl)
-     1       +weight/(3600.*nudge_above_bl)
-        wind_rate=wind_relaxation_rate(zm(jj),blht_nudge,
-     1                                 wind_trans_width,p_h)
+        rate=bl_relaxation_rate(zm(jj),blht_nudge,
+     1                           wind_trans_width,tau_in,tau_above)
         if (u_Pa_to_z(jj).gt.-9999.) then
-          rate_uv(jj)=wind_rate
-          if (lowest_u) rate_uv(jj)=1./wind_tau_in_seconds
+          rate_uv(jj)=rate
+          if (lowest_u) rate_uv(jj)=1./tau_in
 c         Exact constraints are restricted to the upper boundary.
           if (jj.eq.nj.and.nudge_level.eq.0.and..not.lowest_u)
      1       wind_constraint(jj)=weight
         endif
         if (v_Pa_to_z(jj).gt.-9999.) then
-          rate_v(jj)=wind_rate
-          if (lowest_v) rate_v(jj)=1./wind_tau_in_seconds
+          rate_v(jj)=rate
+          if (lowest_v) rate_v(jj)=1./tau_in
           if (jj.eq.nj.and.nudge_level.eq.0.and..not.lowest_v)
      1       constraint_v(jj)=weight
         endif
@@ -366,7 +366,7 @@ c     q2m constrains the closest interior atmospheric node, weakly.
       if (nudge_q2m.eq.1 .and. ieee_is_finite(q2m_target)) then
         if (q2m_target.ge.0. .and. q2m_target.lt.0.05) then
           j2m=1+minloc(abs(zm(2:nj-1)-2.),dim=1)
-          rate_q(j2m)=1./(3600.*nudge_in_bl)
+          rate_q(j2m)=1./q2m_tau_seconds
         endif
       endif
 c     Independent ERA5 Dirichlet upper boundary conditions.

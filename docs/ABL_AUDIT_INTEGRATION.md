@@ -212,3 +212,26 @@ Temperature/q2m settings, raw TKE diagnosis, geometric width, ERA5 targets
 and the upper boundary treatment are unchanged. The wind defaults are
 compiled constants; no namelist edits are required. Full-model validation
 is still needed, especially to assess residual free-air wind errors.
+
+
+### Shared U/V/temperature namelist timescales (2026-12-15)
+
+Supersedes the wind-only compiled timescales above. In &forcing_info,
+set nudge_in_bl=1.5 and nudge_above_bl=0.5 (hours). These entries now
+control U, V and potential-temperature relaxation together, using one
+rate helper and the same geometric cubic transition. Defaults apply
+when entries are omitted, but existing namelists with explicit old
+values MUST be updated: those values now also control the winds.
+Keep wind_transition_m=400.0 (the actual width is at least four grid
+intervals). Both directions of forcing-height smoothing remain 30 min.
+
+The independent component validity checks, weak-only lowest-layer
+wind fallback, temperature pressure mask and different upper boundary
+conditions are unchanged; equal timescales do not imply equal forcing
+where reference coverage differs. To avoid unintentionally changing
+near-surface moisture forcing, q2m retains its previous default 5 h
+relaxation, now independent of nudge_in_bl (no extra namelist switch).
+This changes the behaviour of any previous non-default q2m timescale
+which was implicitly tied to nudge_in_bl. The model prints effective
+timescales at startup. Rebuild before running. Full model validation
+remains necessary.

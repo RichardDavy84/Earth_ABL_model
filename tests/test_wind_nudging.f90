@@ -5,7 +5,8 @@ program test_wind_nudging
                            bl_transition_width,era5_sample,hydrostatic_profile,bulk_ri_height, &
                            tke_height,mean_active_bl,filtered_forcing_height,bl_filter_seconds, &
                            wind_constraint_weight,blend_constraint_row,era5_reference_pressure, &
-                           wind_relaxation_rate,wind_tau_in_seconds,wind_tau_above_seconds,era5_wind_target
+                           bl_relaxation_rate,default_nudge_in_bl_hours,default_nudge_above_bl_hours, &
+                           q2m_tau_seconds,era5_wind_target
   implicit none
   real :: weak, mid, strong, t_weak, t_strong, t_mid, t_step
   real :: zsample
@@ -218,12 +219,10 @@ program test_wind_nudging
   if (.not.ok) error stop 'ERA5 height mapping failed'
   if (maxval(abs(pref_test-100000.*exp(-9.807*[0.,500.,2000.,2200.]/(287.*260.))))>0.1) &
       error stop 'Incorrect ERA5 pressure-height conversion'
-  call expect(wind_relaxation_rate(500.,1000.,200.,900.),1./wind_tau_in_seconds)
-  call expect(wind_relaxation_rate(1100.,1000.,200.,900.), &
-              0.5/wind_tau_in_seconds+0.5/wind_tau_above_seconds)
-  call expect(wind_relaxation_rate(1300.,1000.,200.,900.),1./wind_tau_above_seconds)
-  call expect(wind_relaxation_rate(1300.,1000.,200.,1001.),1./wind_tau_in_seconds)
-  call expect(wind_relaxation_rate(1300.,1000.,200.,699.),0.)
+  ! Shared rate helper also accepts non-default namelist times.
+  call expect(bl_relaxation_rate(500.,1000.,200.,7200.,900.),1./7200.)
+  call expect(bl_relaxation_rate(1100.,1000.,200.,7200.,900.),0.5/7200.+0.5/900.)
+  call expect(bl_relaxation_rate(1300.,1000.,200.,7200.,900.),1./900.)
   ! When surface pressure is 990 hPa, 1000 hPa is below ground.
   call era5_wind_target(985.,990.,[1000.,975.,950.],[99.,2.,4.],sample_wind,lowest)
   if (.not.lowest) error stop 'Expected weak lowest-layer fallback'
@@ -244,13 +243,14 @@ program test_wind_nudging
   call expect(mean_active_bl([0.75,0.25,0.],[100.,-9999.,200.]),-9999.)
   call expect(max_active_bl([0.75,0.25,0.],[100.,500.,-9999.]),500.)
   ! Check the agreed defaults independently of their implementation.
-  call expect(wind_tau_in_seconds,5400.)
-  call expect(wind_tau_above_seconds,1800.)
+  call expect(default_nudge_in_bl_hours,1.5)
+  call expect(default_nudge_above_bl_hours,0.5)
+  call expect(q2m_tau_seconds,18000.)
   call expect(bl_filter_seconds,1800.)
-  if (abs(wind_relaxation_rate(500.,1000.,400.,900.)-1./5400.)>1.e-9) &
-      error stop 'Incorrect in-BL wind relaxation'
-  if (abs(wind_relaxation_rate(1500.,1000.,400.,900.)-1./1800.)>1.e-9) &
-      error stop 'Incorrect free-air wind relaxation'
+  if (abs(bl_relaxation_rate(500.,1000.,400.,5400.,1800.)-1./5400.)>1.e-9) &
+      error stop 'Incorrect in-BL relaxation'
+  if (abs(bl_relaxation_rate(1500.,1000.,400.,5400.,1800.)-1./1800.)>1.e-9) &
+      error stop 'Incorrect free-air relaxation'
   ! Forcing height is continuous in both directions and respects dt.
   call expect(filtered_forcing_height(100.,1000.,2000.,0.),100.)
   call expect(filtered_forcing_height(100.,1000.,2000.,bl_filter_seconds),1000.-900.*exp(-1.))
@@ -261,9 +261,14 @@ program test_wind_nudging
           filtered_forcing_height(filtered_forcing_height(100.,1000.,2000.,5.),1000.,2000.,5.))>0.001) &
       error stop 'Forcing height filter timestep mismatch'
   call expect(bl_transition_width([0.,50.,100.,150.,200.],100.,200.),400.)
-  call expect(wind_relaxation_rate(1400.,1000.,400.,900.),1./wind_tau_above_seconds)
-  call expect(wind_relaxation_rate(1200.,1000.,400.,900.), &
-              0.5/wind_tau_above_seconds+0.5/wind_tau_in_seconds)
+  call expect(bl_relaxation_rate(1400.,1000.,400.,5400.,1800.),1./1800.)
+  call expect(bl_relaxation_rate(1200.,1000.,400.,5400.,1800.),0.5/1800.+0.5/5400.)
+  do k=0,40
+    zsample=800.+20.*real(k)
+    t_step=1.-exp(-10.*bl_relaxation_rate(zsample,1000.,400.,5400.,1800.))
+    call expect(era5_wind_alpha(zsample,1000.,400.,10.,5400.,1800.,975.),t_step)
+    call expect(era5_temperature_alpha(zsample,1000.,400.,10.,5400.,1800.,975.),t_step)
+  enddo
   print *, "PASS: ERA5 relaxation, proxy, tile fraction, BL height and interpolation tests"
 contains
   subroutine expect(actual, expected)

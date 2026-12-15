@@ -1,4 +1,4 @@
-! ERA5 wind and temperature use a common geometric transition, with different rates.
+! ERA5 U, V and temperature share one geometric transition and relaxation rate.
 ! ERA5 pressure levels available in this model are 1000--700 hPa.
 module wind_nudging
   implicit none
@@ -9,9 +9,11 @@ module wind_nudging
   public :: era5_sample, hydrostatic_profile, bulk_ri_height, tke_height
   public :: bl_transition_width, wind_constraint_weight, blend_constraint_row
   public :: filtered_forcing_height, bl_filter_seconds
-  public :: era5_reference_pressure, wind_relaxation_rate, era5_wind_target
-  ! Wind relaxation is three times stronger above the transition.
-  real, parameter, public :: wind_tau_in_seconds=5400., wind_tau_above_seconds=1800.
+  public :: era5_reference_pressure, bl_relaxation_rate, era5_wind_target
+  ! Defaults for the common U/V/temperature namelist times (hours).
+  real, parameter, public :: default_nudge_in_bl_hours=1.5, default_nudge_above_bl_hours=0.5
+  ! Keep the separate near-surface moisture constraint at its old default.
+  real, parameter, public :: q2m_tau_seconds=18000.
   real, parameter :: bl_filter_seconds=1800.
 contains
   ! Fixed geometric width for a given model grid, independent of H.
@@ -150,15 +152,15 @@ contains
     enddo
   end subroutine era5_wind_target
 
-  pure real function wind_relaxation_rate(z,h,width,p_hpa) result(rate)
-    real,intent(in)::z,h,width,p_hpa
+  ! Shared finite relaxation rate in s^-1. Timescales are in seconds.
+  ! Target availability and lowest-layer wind fallback are handled
+  ! separately in the integrator, not by the geometric rate profile.
+  pure real function bl_relaxation_rate(z,h,width,tau_in,tau_above) result(rate)
+    real,intent(in)::z,h,width,tau_in,tau_above
     real::weight
-    rate=0.
-    if (p_hpa<700.) return
     weight=smooth_bl_weight(z,h,width)
-    if (p_hpa>1000.) weight=0.
-    rate=(1.-weight)/wind_tau_in_seconds+weight/wind_tau_above_seconds
-  end function wind_relaxation_rate
+    rate=(1.-weight)/max(tau_in,tiny(tau_in))+weight/max(tau_above,tiny(tau_above))
+  end function bl_relaxation_rate
 
   ! Integrate hydrostatic pressure on the geometric height grid.
   pure subroutine hydrostatic_profile(ps,z,t,q,p)
@@ -408,10 +410,8 @@ contains
   pure real function bl_relaxation_alpha(z,h_bl,width,dt, &
                                         tau_in,tau_above) result(alpha)
     real, intent(in) :: z,h_bl,width,dt,tau_in,tau_above
-    real :: w, rate
-    w = smooth_bl_weight(z,h_bl,width)
-    rate = (1.0-w)/max(tau_in,tiny(tau_in)) + &
-           w/max(tau_above,tiny(tau_above))
+    real :: rate
+    rate=bl_relaxation_rate(z,h_bl,width,tau_in,tau_above)
     alpha = 1.0 - exp(-max(dt,0.0)*rate)
   end function bl_relaxation_alpha
 

@@ -30,7 +30,7 @@ PROGRAM ABL
   use physics_vars, only: ztop, rlb, ct_atmos
   use wind_nudging, only: bl_relative_ugvg, canonical_tile_fractions, max_active_bl, &
       era5_sample, hydrostatic_profile, stress_bl_height, era5_reference_pressure, mean_active_bl, &
-      filtered_forcing_height
+      filtered_forcing_height, default_nudge_in_bl_hours, default_nudge_above_bl_hours, q2m_tau_seconds
 
   !-------------! Inputs needed are:
   !.  albedo - Surface albedo
@@ -236,7 +236,9 @@ PROGRAM ABL
           const_sic_init, const_sit_init, const_snt_init, const_albedo, const_semis
   namelist /debug_info/ print_out
 
-  ! Defaults retain compatibility with setup_info files without the new keys.
+  ! Defaults apply when the namelist omits these entries.
+  nudge_in_bl=default_nudge_in_bl_hours
+  nudge_above_bl=default_nudge_above_bl_hours
   wind_transition_m = 400.0
   ug_ref_offset_m = 200.0
   open(unit=10, file='setup_info.nml', status='old')
@@ -259,10 +261,14 @@ PROGRAM ABL
   read(10, nml=debug_info)
 
   close(10)
+  if (.not.ieee_is_finite(nudge_in_bl) .or. .not.ieee_is_finite(nudge_above_bl)) &
+    error stop 'Invalid relaxation times'
   if (nudge_above_bl.le.0. .or. nudge_in_bl.le.0. .or. &
       wind_transition_m.le.0. .or. ug_ref_offset_m.le.0.) &
     stop 'Relaxation times, transition width and UG offset must be positive'
   if (nudge_in_bl < nudge_above_bl) error stop 'BL relaxation must be weaker than aloft'
+  print *, 'U/V/T relaxation times (hours), ABL/free atmosphere:',nudge_in_bl,nudge_above_bl
+  if (nudge_q2m==1) print *, 'Separate q2m relaxation time (hours):',q2m_tau_seconds/3600.
   if (timestep <= 0 .or. timestep > 3600) error stop 'Invalid timestep'
   if (mnt_out <= 0 .or. hr_out <= 0) error stop 'Invalid output interval'
   if (mod(mnt_out*60,timestep) /= 0) error stop 'Output interval must be a multiple of timestep'

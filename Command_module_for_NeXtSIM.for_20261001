@@ -76,7 +76,7 @@ C     3 wqi0, wt0
      3 wqi0, wt0, ug, vg, z0
       use wind_nudging, only: smooth_bl_weight,
      1          era5_sample,hydrostatic_profile,bulk_ri_height,
-     2          tke_height,bl_transition_width,wind_constraint_weight,
+     2          tke_height,bl_transition_width,
      3          wind_relaxation_rate,era5_wind_target,
      4          wind_tau_in_seconds
       use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
@@ -136,7 +136,7 @@ c      REAL*8 u_in,v_in
       REAL t_hPa(nplev),u_hPa(nplev),v_hPa(nplev),hPa(nplev)
       REAL t_Pa_to_z(nj),u_Pa_to_z(nj),v_Pa_to_z(nj),p_ref(nj)
       REAL rate_uv(nj),rate_t(nj),rate_q(nj),theta_ref(nj)
-      REAL wind_constraint(nj),diff_u,diff_v
+      REAL wind_constraint(nj)
       REAL rate_v(nj),constraint_v(nj),wind_rate
       REAL t_ref_levels(nplev)
       LOGICAL lowest_u,lowest_v
@@ -347,18 +347,15 @@ c==============Hydrostatic pressure and common reference profile
         if (u_Pa_to_z(jj).gt.-9999.) then
           rate_uv(jj)=wind_rate
           if (lowest_u) rate_uv(jj)=1./wind_tau_in_seconds
-          if (nudge_level.eq.0.and..not.lowest_u)
-     1       wind_constraint(jj)=
-     1      wind_constraint_weight(zm(jj),blht_nudge,
-     2                             wind_trans_width,p_h)
+c         Exact constraints are restricted to the upper boundary.
+          if (jj.eq.nj.and.nudge_level.eq.0.and..not.lowest_u)
+     1       wind_constraint(jj)=weight
         endif
         if (v_Pa_to_z(jj).gt.-9999.) then
           rate_v(jj)=wind_rate
           if (lowest_v) rate_v(jj)=1./wind_tau_in_seconds
-          if (nudge_level.eq.0.and..not.lowest_v)
-     1       constraint_v(jj)=
-     1      wind_constraint_weight(zm(jj),blht_nudge,
-     2                             wind_trans_width,p_h)
+          if (jj.eq.nj.and.nudge_level.eq.0.and..not.lowest_v)
+     1       constraint_v(jj)=weight
         endif
         if (t_Pa_to_z(jj).gt.0.) then
           rate_t(jj)=rate
@@ -416,26 +413,13 @@ c             psi(j,4) = q (j) specific humidity                       *
 c             psi(j,5) = qi(j) icewater mixing ratio                   *
 c             psi(j,6) = e (j) turbulent kinetic energy (TKE)          *
         CALL solve(psi,alfa,beta,nv,nj)
-c     Diagnose the TOTAL wind constraint tendency from the original
-c     momentum balance, using the same implicit diffusion coefficients
-c     and geostrophic/Coriolis terms as coeffi. At exact constraints
-c     the residual is the imposed acceleration, not lambda*(ERA-u).
+c     Actual finite wind relaxation tendencies at interior nodes.
+c     Boundary rows are not prognostic tendency equations.
         do j=2,nj-1
-          if (max(wind_constraint(j),constraint_v(j)).gt.0.) then
-            diff_u=dedzm(j)/deta**2*
-     1         (km(j)*dedzt(j)*(psi(j+1,1)-psi(j,1))-
-     2          km(j-1)*dedzt(j-1)*(psi(j,1)-psi(j-1,1)))
-            diff_v=dedzm(j)/deta**2*
-     1         (km(j)*dedzt(j)*(psi(j+1,2)-psi(j,2))-
-     2          km(j-1)*dedzt(j-1)*(psi(j,2)-psi(j-1,2)))
-            du_nudge(j)=(psi(j,1)-u(j))/ds-
-     1                   fc*(psi(j,2)-vg)-diff_u
-            dv_nudge(j)=(psi(j,2)-v(j))/ds+
-     1                   fc*(psi(j,1)-ug)-diff_v
-          else
-            du_nudge(j)=rate_uv(j)*(u_Pa_to_z(j)-psi(j,1))
-            dv_nudge(j)=rate_v(j)*(v_Pa_to_z(j)-psi(j,2))
-          endif
+          if (rate_uv(j).gt.0.)
+     1      du_nudge(j)=rate_uv(j)*(u_Pa_to_z(j)-psi(j,1))
+          if (rate_v(j).gt.0.)
+     1      dv_nudge(j)=rate_v(j)*(v_Pa_to_z(j)-psi(j,2))
         enddo
 c---------Updating the solution
         do 110 j=1,nj

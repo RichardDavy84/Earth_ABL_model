@@ -1351,8 +1351,7 @@ c***********************************************************************
 c     1           dedzt,rnet,kh,km,tld,zm,wa,wlo,ipvt,nj,nv,nw)
 
       USE physics_vars, only: alpha, betag, deta, ds, fc, ug, vg, zero
-      USE wind_nudging, only: blend_constraint_row,
-     1                         wind_tau_above_seconds
+      USE wind_nudging, only: blend_constraint_row
 
       IMPLICIT none
 c      INTEGER nj,nv,nw,ipvt(nv)
@@ -1648,12 +1647,8 @@ c     Implicit ERA5 relaxation: positive diagonal coefficients.
       d(6)=e(j)/ds-(1.-rdis)*ep(j)+(1.-rdif)*dedzt(j)
      1               *.5*( (km(jp)+km(j))*dedzm(jp)*(e(jp)-e(j))
      2                   -(km(j)+km(jm))*dedzm(j)* (e(j)-e(jm)) )/deta2
-c     Smoothly replace momentum rows, not the solved wind profiles.
-c     w=0 retains the physical equation; w=1 prescribes ERA5 exactly.
-      call blend_constraint_row(a(1,:),b(1,:),c(1,:),d(1),1,
-     1     wind_constraint(j),1./wind_tau_above_seconds,u_era(j))
-      call blend_constraint_row(a(2,:),b(2,:),c(2,:),d(2),2,
-     1     constraint_v(j),1./wind_tau_above_seconds,v_era(j))
+c     Keep full momentum equations at ALL interior levels.
+c     Bounded finite relaxation was added above.
 c
         call factor(alfa,beta,wa,ipvt,j,nj,a,b,c,d,nv)
  500  continue

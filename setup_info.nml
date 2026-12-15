@@ -54,8 +54,8 @@
   nudge_above_bl = 1.5, ! temperature relaxation (hours); winds use 5 min aloft
   nudge_in_bl = 5.0,    ! temperature/q2m relaxation (hours); winds use 1 h in BL
   nudge_grad = 3,      ! legacy setting, now ignored by cubic blend
-  ! U/V blend to exact ERA5 above the transition; T remains finite.
-  wind_transition_m = 200.0, ! cubic transition above tallest BL
+  ! All interior U/V nudging is finite (1 h to 5 min).
+  wind_transition_m = 400.0, ! fixed geometric width; at least 4 grid intervals
   ug_ref_offset_m = 200.0  ! reference UG/VG winds Hmax + 200m
   ! n_p_levels = 12,
   ! pressure_levels = 700., 750., 775., 800., 825., 850., 875., 900., 925., 950., 975., 1000.

@@ -3,7 +3,7 @@ program test_wind_nudging
                            smooth_bl_weight,era5_temperature_alpha, &
                            canonical_tile_fractions,max_active_bl,stress_bl_height, &
                            bl_transition_width,era5_sample,hydrostatic_profile,bulk_ri_height, &
-                           tke_height,mean_active_bl, &
+                           tke_height,mean_active_bl,filtered_forcing_height,bl_rise_seconds,bl_fall_seconds, &
                            wind_constraint_weight,blend_constraint_row,era5_reference_pressure, &
                            wind_relaxation_rate,wind_tau_in_seconds,wind_tau_above_seconds,era5_wind_target
   implicit none
@@ -175,8 +175,8 @@ program test_wind_nudging
   call expect(stress_bl_height(zt_test,uw_test,vw_test),41.)
   uw_test=0.
   call expect(stress_bl_height(zt_test,uw_test,vw_test),0.)
-  call expect(bl_transition_width([0.,100.,300.,600.,1000.],100.,200.),900.)
-  call expect(bl_transition_width([0.,100.,300.,600.,1000.],50.,200.),750.)
+  call expect(bl_transition_width([0.,100.,300.,600.,1000.],100.,200.),1600.)
+  call expect(bl_transition_width([0.,100.,300.,600.,1000.],50.,200.),1600.)
   call expect(era5_sample(980.,[1000.,975.],[0.,2.5],-100.,100.),2.)
   call expect(era5_sample(980.,[1000.,975.],[0.,-9999.],-100.,100.),-9999.)
   call hydrostatic_profile(100000.,[0.,100.,200.],[270.,270.,270.],[0.,0.,0.],p_pa)
@@ -243,6 +243,19 @@ program test_wind_nudging
   call expect(mean_active_bl([0.75,0.25,0.],[100.,500.,-9999.]),200.)
   call expect(mean_active_bl([0.75,0.25,0.],[100.,-9999.,200.]),-9999.)
   call expect(max_active_bl([0.75,0.25,0.],[100.,500.,-9999.]),500.)
+  ! Forcing height is continuous in both directions and respects dt.
+  call expect(filtered_forcing_height(100.,1000.,2000.,0.),100.)
+  call expect(filtered_forcing_height(100.,1000.,2000.,bl_rise_seconds),1000.-900.*exp(-1.))
+  call expect(filtered_forcing_height(1000.,100.,2000.,bl_fall_seconds),100.+900.*exp(-1.))
+  call expect(filtered_forcing_height(100.,-1.,2000.,0.),100.)
+  call expect(filtered_forcing_height(-1.,100.,2000.,0.),2000.)
+  if (abs(filtered_forcing_height(100.,1000.,2000.,10.)- &
+          filtered_forcing_height(filtered_forcing_height(100.,1000.,2000.,5.),1000.,2000.,5.))>0.001) &
+      error stop 'Forcing height filter timestep mismatch'
+  call expect(bl_transition_width([0.,50.,100.,150.,200.],100.,200.),400.)
+  call expect(wind_relaxation_rate(1400.,1000.,400.,900.),1./wind_tau_above_seconds)
+  call expect(wind_relaxation_rate(1200.,1000.,400.,900.), &
+              0.5/wind_tau_above_seconds+0.5/wind_tau_in_seconds)
   print *, "PASS: ERA5 relaxation, proxy, tile fraction, BL height and interpolation tests"
 contains
   subroutine expect(actual, expected)

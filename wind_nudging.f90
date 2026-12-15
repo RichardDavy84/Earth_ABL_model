@@ -1,4 +1,4 @@
-! ERA5 wind and temperature share the same height-dependent relaxation.
+! ERA5 wind and temperature use a common geometric transition, with different rates.
 ! ERA5 pressure levels available in this model are 1000--700 hPa.
 module wind_nudging
   implicit none
@@ -8,28 +8,42 @@ module wind_nudging
   public :: canonical_tile_fractions, max_active_bl, stress_bl_height, mean_active_bl
   public :: era5_sample, hydrostatic_profile, bulk_ri_height, tke_height
   public :: bl_transition_width, wind_constraint_weight, blend_constraint_row
+  public :: filtered_forcing_height, bl_rise_seconds, bl_fall_seconds
   public :: era5_reference_pressure, wind_relaxation_rate, era5_wind_target
   ! Wind-specific times: stronger than the original five-hour BL
   ! relaxation, but still twelve times weaker than the free air.
   real, parameter, public :: wind_tau_in_seconds=3600., wind_tau_above_seconds=300.
+  real, parameter :: bl_rise_seconds=900., bl_fall_seconds=1800.
 contains
-  ! Interpolate the three-level span continuously on a stretched grid.
+  ! Fixed geometric width for a given model grid, independent of H.
+  ! Resolve the transition with at least four intervals on the
+  ! coarsest grid. Old 200 m namelists get the new 400 m minimum.
   pure real function bl_transition_width(z,h,minwidth) result(width)
     real,intent(in)::z(:),h,minwidth
-    integer::k,n
-    real::f,upper
-    n=size(z)
-    width=minwidth
-    if (n<4 .or. h>=z(n)) return
-    do k=1,n-1
-      if (h<z(k+1)) then
-        f=max(0.,min(1.,(h-z(k))/(z(k+1)-z(k))))
-        upper=(1.-f)*z(min(n,k+3))+f*z(min(n,k+4))
-        width=max(minwidth,upper-h)
-        return
-      endif
-    enddo
+    width=max(400.,minwidth)
+    if (size(z)>1) width=max(width,4.*maxval(z(2:)-z(:size(z)-1)))
   end function bl_transition_width
+
+  ! Filter forcing height, not raw diagnostic TKE height.
+  ! Exact first-order lag, faster for growth than decay.
+  ! Invalid diagnoses approach the conservative model top.
+  pure real function filtered_forcing_height(previous,raw,top,dt) result(h)
+    use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
+    real,intent(in)::previous,raw,top,dt
+    real::old,target,tau
+    old=top
+    if (ieee_is_finite(previous)) then
+      if (previous>=0.) old=min(top,previous)
+    endif
+    target=top
+    if (ieee_is_finite(raw)) then
+      if (raw>=0.) target=min(top,raw)
+    endif
+    tau=bl_fall_seconds
+    if (target>old) tau=bl_rise_seconds
+    h=target+(old-target)*exp(-max(0.,dt)/tau)
+    h=max(0.,min(top,h))
+  end function filtered_forcing_height
 
   ! Safe linear interpolation on descending pressure levels.
   pure real function era5_sample(p_hpa,levels,values,lo,hi) result(v)
@@ -361,9 +375,9 @@ contains
     endif
   end function smooth_bl_weight
 
-  ! Restore the original free-atmosphere wind constraint. A smooth
-  ! weight blends the prognostic momentum equation into a prescribed
-  ! ERA5 wind row. Outside valid pressure coverage never constrain.
+  ! Smooth weight for the upper boundary row only. Interior momentum
+  ! always uses bounded finite relaxation. Outside valid pressure
+  ! coverage never constrain.
   pure real function wind_constraint_weight(z,h,width,p_hpa) result(w)
     real,intent(in)::z,h,width,p_hpa
     w=0.
@@ -371,9 +385,8 @@ contains
     w=smooth_bl_weight(z,h,width)
   end function wind_constraint_weight
 
-  ! Blend one matrix equation with a prescribed value, using a
-  ! compatible row scale (1/dt for interior momentum). This stays
-  ! bounded even when the constraint becomes exact; no infinite rate.
+  ! Blend a boundary equation with a prescribed value. Do not use
+  ! for interior momentum: equivalent relaxation diverges as w->1.
   pure subroutine blend_constraint_row(lo,diag,hi,rhs,component,w,scale,target)
     real,intent(inout)::lo(:),diag(:),hi(:),rhs
     integer,intent(in)::component
@@ -433,8 +446,8 @@ contains
   end function era5_wind_alpha
 
   ! Shared proxy for geostrophic U/V, sampled at z = Hmax + offset.
-  ! Pressure is interpolated from the previous-step, area-mean
-  ! column to a common height. ERA5 winds are interpolated in pressure.
+  ! Pressure is interpolated from the supplied external reference
+  ! coordinate. ERA5 winds are interpolated in pressure.
   ! status: 0 interpolated, 1 clamped to ERA5 pressure range,
   !         2 fallback 850 hPa (invalid/outside model height),
   !         3 fallback 850 hPa (missing data), -1 no usable wind.

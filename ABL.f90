@@ -29,7 +29,8 @@ PROGRAM ABL
   use mod_io
   use physics_vars, only: ztop, rlb, ct_atmos
   use wind_nudging, only: bl_relative_ugvg, canonical_tile_fractions, max_active_bl, &
-      era5_sample, hydrostatic_profile, stress_bl_height, era5_reference_pressure, mean_active_bl
+      era5_sample, hydrostatic_profile, stress_bl_height, era5_reference_pressure, mean_active_bl, &
+      filtered_forcing_height
 
   !-------------! Inputs needed are:
   !.  albedo - Surface albedo
@@ -191,7 +192,6 @@ PROGRAM ABL
   REAL, ALLOCATABLE :: tke_bl_by_cat(:,:,:), ri_bl_by_cat(:,:,:), stress_bl_by_cat(:,:,:)
   REAL, ALLOCATABLE :: tke_bl_max_out(:,:), ri_bl_max_out(:,:), stress_bl_max_out(:,:)
   CHARACTER(len=1) :: bl_cat_id
-  REAL, PARAMETER :: blht_decay_seconds = 300.0
   INTEGER :: nudge_grad
   INTEGER :: print_out
   !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
@@ -237,7 +237,7 @@ PROGRAM ABL
   namelist /debug_info/ print_out
 
   ! Defaults retain compatibility with setup_info files without the new keys.
-  wind_transition_m = 200.0
+  wind_transition_m = 400.0
   ug_ref_offset_m = 200.0
   open(unit=10, file='setup_info.nml', status='old')
   read(10, nml=grid_info)
@@ -1117,7 +1117,7 @@ PROGRAM ABL
           endif
       enddo
  
-      blht_max(m,n) = -1. ! blht(m,n) is not yet set! Just try setting to 50 m
+      blht_max(m,n) = zm(nj) ! Initial all-weak forcing; relax smoothly to diagnosed depth.
 
     endif 
    enddo
@@ -1206,11 +1206,11 @@ PROGRAM ABL
   call Met%add_var("u_from_ERA", "zm",units="m s-1",missing_value=-9999.)
   call Met%add_var("v_from_ERA", "zm",units="m s-1",missing_value=-9999.)
   call Met%add_var("t_from_ERA","zm",units="K",missing_value=-9999.)
-  call Met%add_var("lambda_uv","zm",units="s-1",long_name="Finite U relaxation component (legacy name)")
+  call Met%add_var("lambda_uv","zm",units="s-1",long_name="Actual finite U relaxation rate (legacy name)")
   call Met%add_var("lambda_v","zm",units="s-1",long_name="Finite V relaxation component")
-  call Met%add_var("wind_constraint_v","zm",units="1",long_name="V constraint weight")
+  call Met%add_var("wind_constraint_v","zm",units="1",long_name="V upper boundary blend weight; zero in interior")
   call Met%add_var("p_from_ERA","zm",units="Pa",long_name="ERA5 hydrostatic reference pressure")
-  call Met%add_var("wind_constraint","zm",units="1",long_name="ERA5 U row constraint weight (1 = prescribed)")
+  call Met%add_var("wind_constraint","zm",units="1",long_name="U upper boundary blend weight; zero in interior")
   call Met%add_var("lambda_t","zm",units="s-1",long_name="Implicit temperature relaxation rate")
   call Met%add_var("nudge_du","zm",units="m s-2")
   call Met%add_var("nudge_dv","zm",units="m s-2")
@@ -1873,19 +1873,8 @@ PROGRAM ABL
             if (tke_bl_max_out(m,n)<0.) tke_bl_max_out(m,n)=-9999.
             if (ri_bl_max_out(m,n)<0.) ri_bl_max_out(m,n)=-9999.
             if (stress_bl_max_out(m,n)<0.) stress_bl_max_out(m,n)=-9999.
-            if (blht_raw.ge.0.) then
-              if (blht_max(m,n).gt.0.) then
-                ! Follow increasing BLH immediately; smooth decreases.
-                blht_max(m,n) = max(blht_raw, &
-                  blht_max(m,n) + &
-                  (1.-exp(-real(ds)/blht_decay_seconds))* &
-                  (blht_raw-blht_max(m,n)))
-              else
-                blht_max(m,n) = blht_raw
-              endif
-            else
-              blht_max(m,n) = zm(nj)
-            endif
+            ! Filter the forcing height only, in both directions.
+            blht_max(m,n)=filtered_forcing_height(blht_max(m,n),blht_raw,zm(nj),real(ds))
 
             ! now, add the new averaged arrays back to those to be carried
             ! forward

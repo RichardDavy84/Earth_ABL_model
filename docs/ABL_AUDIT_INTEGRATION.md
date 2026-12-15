@@ -161,3 +161,41 @@ comparison diagnostic. A convective TKE maximum can be elevated, and
 a relative threshold may still be sensitive to the closure or grid.
 Compare the three depths and vertical TKE, shear and stratification
 profiles for both summer and winter before treating TKE as validated.
+
+
+## Smooth forcing coordinate and bounded wind relaxation (2026-12-15)
+
+The existing code already interpolated ERA5 U/V/T from pressure levels
+onto model heights using the independent ERA5 hypsometric coordinate.
+The cubic transition was already evaluated at model heights, not at
+discrete ERA5 pressure levels (for nudge_level=0).
+
+- Use a fixed geometric width of max(400 m, wind_transition_m,
+  four times the largest model height interval), independent of BL
+  height. Older 200 m namelists get the new minimum.
+- The interior momentum equations retain diffusion, Coriolis and
+  finite ERA5 relaxation. Cubic interpolation of 1/3600 and 1/300
+  s^-1; no exact prescribed-value interior rows. Previously the row
+  blend implied an extra rate proportional to w/(1-w), diverging
+  at the upper end of the transition.
+- Only the top wind boundary retains the smooth blend to ERA5.
+  Temperature top boundary is unchanged. Pressure coverage masks
+  and independent U/V targets are unchanged.
+- Raw TKE depth is unchanged. The maximum active BL height used
+  by nudging and UG/VG is filtered exponentially with 15 min for
+  growth and 30 min for decay. Startup begins at model top, matching
+  the original initial all-weak forcing. Invalid raw heights approach
+  the top smoothly. Newly active categories retain the immediate
+  conservative all-weak reset.
+
+Met.nc lambda_uv and lambda_v are actual finite interior rates.
+wind_constraint and wind_constraint_v now record only top boundary
+blend (zero in interior). Compare nudge_du/dv, U/V targets,
+blht_tke_max (raw), blht_nudge (used), blht_next (filtered),
+transition_width, ug_proxy/vg_proxy and ug_ref_z around each blip.
+The scalar geostrophic proxy still changes with the filtered height.
+
+Tradeoff: strong but finite relaxation does not guarantee exact
+free-air ERA5 agreement, and a short lag can allow some stronger
+forcing into a rapidly growing physical BL. The 5% TKE diagnostic
+itself is unchanged. Validate both stable and convective cases.

@@ -41,7 +41,7 @@ LDFLAGS += -L${tmp_dir} -lnetcdff -lnetcdf -lncio # $(OBJ_DIR)
 # LDFLAGS += -ldatetime -lnetcdff -lnetcdf -lncio -lhdf5 -lhdf5_hl -I $(OBJ_DIR)
 
 # The source files for modules
-SRC = mod_io.f90 physics_vars.f90 Reinitialization_of_columns.f90 wind_nudging.f90
+SRC = mod_io.f90 physics_vars.f90 Reinitialization_of_columns.f90 wind_nudging.f90 surface_flux_tiling.f90
 S77 = Initialization_module_NeXtSIM.for Command_module_for_NeXtSIM.for Physics.for Solver.for
 
 # Resulting object files
@@ -66,8 +66,11 @@ $(OBJ_DIR)/Physics.o: Physics.for $(OBJ_DIR)/physics_vars.o $(OBJ_DIR)/wind_nudg
 $(OBJ_DIR)/Command_module_for_NeXtSIM.o: Command_module_for_NeXtSIM.for $(OBJ_DIR)/physics_vars.o $(OBJ_DIR)/wind_nudging.o 
 	$(FC) $(FFLAGS) $(OMPFLAG) $(MODFLAG)$(OBJ_DIR) -c $< -o $@	
 
+# Common-ABL mosaic uses the same physics modules as the legacy core.
+$(OBJ_DIR)/surface_flux_tiling.o: surface_flux_tiling.f90 $(OBJ_DIR)/physics_vars.o $(OBJ_DIR)/wind_nudging.o
+
 # Main program 
-$(OBJ_DIR)/ABL.o: ABL.f90 $(OBJ_DIR)/mod_io.o $(OBJ_DIR)/physics_vars.o $(OBJ_DIR)/Reinitialization_of_columns.o $(OBJ_DIR)/wind_nudging.o
+$(OBJ_DIR)/ABL.o: ABL.f90 $(OBJ_DIR)/mod_io.o $(OBJ_DIR)/physics_vars.o $(OBJ_DIR)/Reinitialization_of_columns.o $(OBJ_DIR)/wind_nudging.o $(OBJ_DIR)/surface_flux_tiling.o
 	$(FC) $(F90FLAGS) $(OMPFLAG) $(MODFLAG)$(OBJ_DIR) -c $< -o $@
 	
 # Link 

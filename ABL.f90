@@ -27,6 +27,7 @@ PROGRAM ABL
   use omp_lib
   use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
   use mod_io
+  use surface_flux_tiling, only: integrate_surface_mosaic
   use physics_vars, only: ztop, rlb, ct_atmos
   use wind_nudging, only: bl_relative_ugvg, canonical_tile_fractions, max_active_bl, &
       era5_sample, hydrostatic_profile, stress_bl_height, era5_reference_pressure, mean_active_bl, &
@@ -171,6 +172,8 @@ PROGRAM ABL
   REAL, ALLOCATABLE :: tile_fraction(:)
   LOGICAL :: fractions_ok
   INTEGER :: do_merge_columns, do_tiling, merge_seconds, do_si_coupling, use_d2m, do_si_ics, nudge_q2m, nudge_level, read_sst
+  INTEGER :: surface_tiling_mode, tile_first, tile_last
+  REAL, ALLOCATABLE :: mosaic_fraction(:)
   REAL :: nudge_above_bl, nudge_in_bl, fac_perc_per_min, fac_to_increment
   REAL :: wind_transition_m, blht_raw
   REAL :: ug_ref_offset_m, ug_column, vg_column
@@ -227,7 +230,7 @@ PROGRAM ABL
   ! Read basic namelist
   namelist /grid_info/ fname, lon_name, lat_name, mask_name, land_value 
   namelist /time_info/ s_year, s_month, s_day, s_hour, e_year, e_month, e_day, e_hour, timestep, mnt_out, hr_out 
-  namelist /merge_info/ do_tiling, merge_seconds, n_surf_cat
+  namelist /merge_info/ do_tiling, merge_seconds, n_surf_cat, surface_tiling_mode
   namelist /seaice_info/ ni, do_si_coupling, do_si_ics, seaice_ics_dir, si_ics_ftype, read_sst 
   namelist /forcing_info/ forcing_dir, repeat_forcing, use_d2m, nudge_q2m, nudge_level, &
           nudge_above_bl, nudge_in_bl, nudge_grad, &
@@ -237,6 +240,7 @@ PROGRAM ABL
   namelist /debug_info/ print_out
 
   ! Defaults apply when the namelist omits these entries.
+  surface_tiling_mode=0 ! 0=legacy, 1=common ABL, 2=matched independent ABLs
   nudge_in_bl=default_nudge_in_bl_hours
   nudge_above_bl=default_nudge_above_bl_hours
   wind_transition_m = 400.0
@@ -281,6 +285,21 @@ PROGRAM ABL
   if (any(const_z0 <= 0.) .or. any(const_ct_ice <= 0.)) error stop 'Invalid roughness/grid stretching'
   if (do_tiling /= 0 .and. n_surf_cat < 2) error stop 'Tiling requires ice and water categories'
   if (do_tiling == 0 .and. do_si_ics /= 1) error stop 'Single-column mode requires prescribed surface (do_si_ics=1)'
+  if (surface_tiling_mode<0 .or. surface_tiling_mode>2) error stop 'Invalid surface_tiling_mode (0,1,2)'
+  if (surface_tiling_mode/=0) then
+    if (do_tiling/=1 .or. merge_seconds/=-1) &
+      error stop 'Flux-first modes require do_tiling=1 and merge_seconds=-1'
+    if (do_si_coupling/=-1 .or. (do_si_ics/=1 .and. do_si_ics/=2)) &
+      error stop 'Flux-first modes currently require fixed geometry: do_si_coupling=-1, do_si_ics=1 or 2'
+  endif
+  select case(surface_tiling_mode)
+  case(0)
+    print *, 'Atmosphere configuration: LEGACY (merge_seconds=',merge_seconds,')'
+  case(1)
+    print *, 'Atmosphere configuration: CONVENTIONAL_TILING (one common ABL, aggregated surface fluxes)'
+  case(2)
+    print *, 'Atmosphere configuration: MATCHED_INDEPENDENT (one ABL per active tile, same flux coupling)'
+  end select
   ! Shared mutable legacy physics state: do not allow unsafe multithreading.
   call omp_set_dynamic(.false.)
   call omp_set_num_threads(1)
@@ -1381,9 +1400,11 @@ PROGRAM ABL
 !$OMP& PRIVATE(wind_constraint_tile, constraint_v_tile, rate_v_tile, reference_ok, z_extra) &
 !$OMP& PRIVATE(ug_column, vg_column, ug_p_ref, ug_z_ref) &
 !$OMP& PRIVATE(tile_fraction, fractions_ok, ug_proxy_status, sic_before) &
+!$OMP& PRIVATE(mosaic_fraction, tile_first, tile_last) &
 !$OMP& PRIVATE(area_conc, slon, jd, ha, do_merge_columns) &
 !$OMP& FIRSTPRIVATE(time, merge_cnt, loaded_already)
 
+  allocate(mosaic_fraction(ncat))
   allocate(u_era_tile(nj,ncat), v_era_tile(nj,ncat), p_proxy(nj+1))
   allocate(rate_v_tile(nj,ncat),constraint_v_tile(nj,ncat))
   allocate(t_era_tile(nj,ncat),rate_uv_tile(nj,ncat),rate_t_tile(nj,ncat), &
@@ -1707,6 +1728,54 @@ PROGRAM ABL
             ug_ref_p_out(m,n)=ug_p_ref
             ug_status_out(m,n)=real(ug_proxy_status)
 
+            if (surface_tiling_mode/=0) then
+              ! A conventional mosaic combines tile flux laws before the
+              ! solver. The matched independent control calls the very
+              ! same routine for one tile at a time (unit internal area).
+              do tile_first=1,ncat
+                if (surface_tiling_mode==1) then
+                  if (tile_first>1) exit
+                  tile_last=ncat
+                  mosaic_fraction=tile_fraction
+                else
+                  if (tile_fraction(tile_first)<=0.) cycle
+                  tile_last=tile_first
+                  mosaic_fraction=1.
+                endif
+!$OMP CRITICAL(ABL_PHYSICS_STATE)
+                call integrate_surface_mosaic(nj,nv,ni,tile_last-tile_first+1, &
+                  mosaic_fraction(tile_first:tile_last), albedo(m,n,tile_first:tile_last), &
+                  semis(m,n,tile_first:tile_last), z0(m,n,tile_first:tile_last), &
+                  t_hPa(m,n,:),u_hPa(m,n,:),v_hPa(m,n,:),ug_column,vg_column, &
+                  sdlw,sdsw,slon,rlat(m,n),ha,ps_forcing,ds,dedzm,dedzt,zm,zt, &
+                  sit(m,n,tile_first:tile_last),snt(m,n,tile_first:tile_last),sst(m,n), &
+                  ct_ice(m,n,tile_first:tile_last),dedzs(m,n,:,tile_first:tile_last), &
+                  tsoil(m,n,:,tile_first:tile_last),zsoil(m,n,:,tile_first:tile_last), &
+                  dzeta(m,n,tile_first:tile_last), &
+                  u_each_cat(m,n,:,tile_first:tile_last),v_each_cat(m,n,:,tile_first:tile_last), &
+                  t_each_cat(m,n,:,tile_first:tile_last),q_each_cat(m,n,:,tile_first:tile_last), &
+                  qi_each_cat(m,n,:,tile_first:tile_last),e_each_cat(m,n,:,tile_first:tile_last), &
+                  ep_each_cat(m,n,:,tile_first:tile_last),uw_each_cat(m,n,:,tile_first:tile_last), &
+                  vw_each_cat(m,n,:,tile_first:tile_last),wt_each_cat(m,n,:,tile_first:tile_last), &
+                  wq_each_cat(m,n,:,tile_first:tile_last),wqi_each_cat(m,n,:,tile_first:tile_last), &
+                  km_each_cat(m,n,:,tile_first:tile_last),kh_each_cat(m,n,:,tile_first:tile_last), &
+                  ustar_each_cat(m,n,tile_first:tile_last),p_each_cat(m,n,:,tile_first:tile_last), &
+                  tld_each_cat(m,n,:,tile_first:tile_last),blht_each_cat(m,n,tile_first:tile_last), &
+                  rif_blht_each_cat(m,n,tile_first:tile_last),blht_max(m,n),nudge_level, &
+                  nudge_above_bl,nudge_in_bl,wind_transition_m,p_proxy(:nj),q2m,nudge_q2m, &
+                  gflux(m,n,tile_first:tile_last),lw_net(m,n,tile_first:tile_last), &
+                  sw_net(m,n,tile_first:tile_last),h0(m,n,tile_first:tile_last), &
+                  e0(m,n,tile_first:tile_last),u_era_tile(:,tile_first:tile_last), &
+                  v_era_tile(:,tile_first:tile_last),t_era_tile(:,tile_first:tile_last), &
+                  rate_uv_tile(:,tile_first:tile_last),rate_v_tile(:,tile_first:tile_last), &
+                  rate_t_tile(:,tile_first:tile_last),du_tile(:,tile_first:tile_last), &
+                  dv_tile(:,tile_first:tile_last),dt_tile(:,tile_first:tile_last), &
+                  wind_constraint_tile(:,tile_first:tile_last),constraint_v_tile(:,tile_first:tile_last), &
+                  bl_used(m,n),trans_used(m,n),tke_bl_tile(tile_first:tile_last))
+!$OMP END CRITICAL(ABL_PHYSICS_STATE)
+              enddo
+              ice_snow_thick(m,n,:)=sit(m,n,:)+snt(m,n,:)
+            else
             do n_si = 1, ncat
                 ! In fixed-thickness experiments an inactive tile cannot
                 ! acquire area within this step. Interactive melt modes
@@ -1784,6 +1853,7 @@ PROGRAM ABL
                 ! print *, "TRACK MAIN u:B ",u_each_cat(m,n,31,n_si)
  
             enddo
+            endif ! surface_tiling_mode
 
             !! After each loop, make sure we update the main arrays with a
             !merged column. BUT only use this merged array to force the next
@@ -1866,6 +1936,17 @@ PROGRAM ABL
               ! BL depths are aggregated below using validity-aware weights.
             enddo
       
+            ! In common-ABL mode stress depth and friction velocity
+            ! belong to the single common atmosphere. The first face
+            ! retains each tile's applied flux in category outputs.
+            if (surface_tiling_mode==1) then
+              ustar_sum_cat=(uw_sum_cat(1)**2+vw_sum_cat(1)**2)**.25
+              do n_si=1,ncat
+                if (tile_fraction(n_si)<=0.) cycle
+                stress_bl_by_cat(m,n,n_si)=min(zm(nj),stress_bl_height(zt,uw_sum_cat,vw_sum_cat))
+                if (stress_bl_by_cat(m,n,n_si)<0.) stress_bl_by_cat(m,n,n_si)=-9999.
+              enddo
+            endif
             ! Each definition is evaluated for the same active tiles.
             tke_bl_out(m,n)=mean_active_bl(tile_fraction,tke_bl_by_cat(m,n,:))
             rif_blht_sum_cat=mean_active_bl(tile_fraction,ri_bl_by_cat(m,n,:))
@@ -2051,7 +2132,7 @@ PROGRAM ABL
 !$OMP END MASTER
 
         ! I am doing this here rather than in the previous loop because otherwise Met_SI* are not output correctly
-        if (do_tiling.eq.1) then
+        if (do_tiling.eq.1 .and. surface_tiling_mode==0) then
 !$OMP DO
           do m = 1, mgr
             do n = 1, ngr

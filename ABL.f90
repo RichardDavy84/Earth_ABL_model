@@ -27,7 +27,7 @@ PROGRAM ABL
   use omp_lib
   use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
   use mod_io
-  use surface_flux_tiling, only: integrate_surface_mosaic
+  use surface_flux_tiling, only: integrate_surface_mosaic, prescribed_ice_pulse
   use physics_vars, only: ztop, rlb, ct_atmos
   use wind_nudging, only: bl_relative_ugvg, canonical_tile_fractions, max_active_bl, &
       era5_sample, hydrostatic_profile, stress_bl_height, era5_reference_pressure, mean_active_bl, &
@@ -287,10 +287,18 @@ PROGRAM ABL
   if (do_tiling == 0 .and. do_si_ics /= 1) error stop 'Single-column mode requires prescribed surface (do_si_ics=1)'
   if (surface_tiling_mode<0 .or. surface_tiling_mode>2) error stop 'Invalid surface_tiling_mode (0,1,2)'
   if (surface_tiling_mode/=0) then
-    if (do_tiling/=1 .or. merge_seconds/=-1) &
-      error stop 'Flux-first modes require do_tiling=1 and merge_seconds=-1'
-    if (do_si_coupling/=-1 .or. (do_si_ics/=1 .and. do_si_ics/=2)) &
-      error stop 'Flux-first modes currently require fixed geometry: do_si_coupling=-1, do_si_ics=1 or 2'
+    if ((do_tiling/=0 .and. do_tiling/=1) .or. merge_seconds/=-1) &
+      error stop 'Flux-first modes require do_tiling=0 or 1 and merge_seconds=-1'
+    if (do_tiling==0 .and. n_surf_cat/=1) &
+      error stop 'Flux-first single-column mode requires n_surf_cat=1'
+    if (do_si_coupling/=-1 .or. do_si_ics<1 .or. do_si_ics>3) &
+      error stop 'Flux-first modes require prescribed thickness: do_si_coupling=-1, do_si_ics=1, 2 or 3'
+    if (do_si_ics==3) then
+      if (abs(sum(const_sic_init)-1.)>1.e-6) error stop 'Experiment 3 fractions must sum to one'
+      if (const_sic_init(1)+const_sic_init(n_surf_cat)>0. .and. &
+          const_sit_init(1)+const_snt_init(1)<=1.e-8) &
+        error stop 'Experiment 3 requires positive ice thickness in category 1'
+    endif
   endif
   select case(surface_tiling_mode)
   case(0)
@@ -641,6 +649,9 @@ PROGRAM ABL
       print *, "HCR time: ", time_c, time_cr, time_cm
       print *, "about to read in init seaice"
   endif
+  ! The new offline modes only need the geometry actually selected below.
+  ! Preserve the legacy driver's initialization path for mode 0.
+  if (surface_tiling_mode==0) then
   call sic_now%init("sic",seaice_ics_dir, rlon, rlat, time0,"Moorings")
   call sit_now%init("sit",seaice_ics_dir, rlon, rlat, time0,"Moorings")
   call snt_now%init("snt",seaice_ics_dir, rlon, rlat, time0,"Moorings")
@@ -650,7 +661,10 @@ PROGRAM ABL
 
   call sst_now%init("sst",seaice_ics_dir, rlon, rlat, time0,"Moorings")
   call sst_next%init("sst",seaice_ics_dir, rlon, rlat, time0,"Moorings")
-  
+  elseif (do_si_ics==2 .and. read_sst==1) then
+    call sst_now%init("sst",seaice_ics_dir, rlon, rlat, time0,"Moorings")
+  endif
+
   if (print_out.eq.1) then
       CALL system_clock(time_c, time_cr, time_cm)
       print *, "HCR time: ", time_c, time_cr, time_cm
@@ -705,6 +719,7 @@ PROGRAM ABL
   if (print_out.eq.1) then
       print *, "reading sic_now"
   endif
+  if (surface_tiling_mode==0) then
   call sic_now%read_input(time0, "Moorings")
   if (print_out.eq.1) then
       print *, "read_input some a1"
@@ -723,7 +738,8 @@ PROGRAM ABL
       CALL system_clock(time_c, time_cr, time_cm)
       print *, "HCR time: ", time_c, time_cr, time_cm
   endif
-  if (read_sst.eq.1) then
+  endif ! legacy geometry read
+  if (read_sst.eq.1 .and. (surface_tiling_mode==0 .or. do_si_ics==2)) then
       call sst_now%read_input(time0, "Moorings")
       CALL system_clock(time_c, time_cr, time_cm)
       print *, "HCR time: ", time_c, time_cr, time_cm
@@ -1030,8 +1046,12 @@ PROGRAM ABL
         ! Now, for the EXPERIMENT 03 modification: 
         !    we want columns that are not the first or last to remain the same
         !    we want the last column (open water) to be put in the first column
-        sic(m,n,1) = MIN(sic(m,n,1) + const_sic_init(ncat),1.)
-        sic(m,n,ncat) = 0.
+        if (surface_tiling_mode/=0) then
+          call prescribed_ice_pulse(const_sic_init,0,0,sic(m,n,:))
+        else
+          sic(m,n,1) = MIN(sic(m,n,1) + const_sic_init(ncat),1.)
+          sic(m,n,ncat) = 0.
+        endif
       endif
 
       print *, "initialised seaice"
@@ -1050,10 +1070,19 @@ PROGRAM ABL
       if (ncat > 1 .or. sit(m,n,1)+snt(m,n,1) <= 0.) tsoil(m,n,:,ncat)=sst(m,n)
       zsoil(m,n,:,:) = 0.
 
-      if (ncat > 1) call check_seaice_values(sic(m,n,:),sit(m,n,:),snt(m,n,:),ncat)
+      ! Prescribed categories in the new modes retain their thickness even
+      ! when inactive; do not silently move area or erase ice properties.
+      ! File-derived ice retains the legacy geometry sanitization.
+      if (ncat > 1 .and. (surface_tiling_mode==0 .or. do_si_ics==2)) &
+        call check_seaice_values(sic(m,n,:),sit(m,n,:),snt(m,n,:),ncat)
       call canonical_tile_fractions(sic(m,n,:),do_tiling.ne.0,tile_fraction,fractions_ok)
       if (.not. fractions_ok) error stop 'Invalid initial tile fractions'
       sic(m,n,:)=tile_fraction
+      if (surface_tiling_mode/=0 .and. ncat>1) then
+        if (any(tile_fraction(:ncat-1)>0. .and. &
+                sit(m,n,:ncat-1)+snt(m,n,:ncat-1)<=1.e-8)) &
+          error stop 'Active ice category has zero ice/snow thickness'
+      endif
       ice_snow_thick(m,n,:)=sit(m,n,:)+snt(m,n,:)
       ps_init=p0%get_point(m,n)
       if (.not.ieee_is_finite(ps_init) .or. ps_init<50000. .or. ps_init>110000.) &
@@ -1429,12 +1458,23 @@ PROGRAM ABL
           ! ERA_time remains as t0
           next_time = ERA_time ! ERA_time is set
       elseif (repeat_forcing.eq.1) then
-          ! In this situation, we want to increment hour but not day
-          ERA_time = time0 + timedelta(hours=time%getHour())
-          if (time%getHour().eq.23) then
-              next_time = time0
+          if (surface_tiling_mode/=0) then
+              ! Repeat the first 24 elapsed hours, including starts
+              ! at nonzero UTC hours. Wrap exactly at the day boundary.
+              ERA_time = time0 + timedelta(hours=jh-1)
+              if (jh==24) then
+                  next_time = time0
+              else
+                  next_time = ERA_time + timedelta(hours=1)
+              endif
           else
-              next_time = ERA_time + timedelta(hours=1)
+              ! Keep the historical day-repeat indexing in mode 0.
+              ERA_time = time0 + timedelta(hours=time%getHour())
+              if (time%getHour().eq.23) then
+                  next_time = time0
+              else
+                  next_time = ERA_time + timedelta(hours=1)
+              endif
           endif
       else
           ERA_time = time    
@@ -1605,8 +1645,12 @@ PROGRAM ABL
             ! Keep track of the same canonical fractions before area changes.
             sic_before = tile_fraction
 
-            if (do_si_ics.eq.3) then
-                ! This is where we decide what this day's SIC should be
+            if (do_si_ics.eq.3 .and. surface_tiling_mode/=0) then
+                ! Evaluate the prescribed pulse from elapsed time, not by
+                ! accumulating increments; preserve all intermediate tiles.
+                call prescribed_ice_pulse(const_sic_init,elapsed_days,(jh-1)*3600+jm*ds,sic(m,n,:))
+            elseif (do_si_ics.eq.3) then
+                ! Legacy pulse for reproducibility.
                 fac_perc_per_min = 1. ! percent per minute to adapt expt3 concentration
                 fac_to_increment = (fac_perc_per_min/100.)/(60./ds)
                 if (elapsed_days.eq.5) then
@@ -1660,7 +1704,10 @@ PROGRAM ABL
                 h0(m,n,:),e0(m,n,:),zsoil(m,n,:,:),dedzs(m,n,:,:),dzeta(m,n,:), &
                 ct_ice(m,n,:),sit(m,n,:),snt(m,n,:),sst(m,n))
             ice_snow_thick(m,n,:)=sit(m,n,:)+snt(m,n,:)
-            if (any(sic_before<=0. .and. tile_fraction>0.)) blht_max(m,n)=zm(nj)
+            ! The remapped atmosphere already has a valid initial state.
+            ! New modes retain the previous filtered forcing height through
+            ! activation, then relax toward the next active-column diagnosis.
+            if (surface_tiling_mode==0 .and. any(sic_before<=0. .and. tile_fraction>0.)) blht_max(m,n)=zm(nj)
 
             if (loaded_already.eq.0) then
                 t_hPa(m,n,12) = hourint(tint, t700_now%get_point(m,n), t700_next%get_point(m,n))
@@ -1732,6 +1779,15 @@ PROGRAM ABL
               ! A conventional mosaic combines tile flux laws before the
               ! solver. The matched independent control calls the very
               ! same routine for one tile at a time (unit internal area).
+              ! A skipped inactive independent tile has no current surface
+              ! flux; clear these outputs rather than retaining its last step.
+              where (tile_fraction<=0.)
+                gflux(m,n,:)=0.
+                lw_net(m,n,:)=0.
+                sw_net(m,n,:)=0.
+                h0(m,n,:)=0.
+                e0(m,n,:)=0.
+              endwhere
               do tile_first=1,ncat
                 if (surface_tiling_mode==1) then
                   if (tile_first>1) exit

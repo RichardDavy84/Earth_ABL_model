@@ -29,14 +29,14 @@
 
 &merge_info
   do_tiling = 1,
-  surface_tiling_mode = 0, ! 0 legacy; 1 conventional common ABL; 2 matched independent ABLs
-  merge_seconds = -1, ! Set to -1 if never merging
+  surface_tiling_mode = 1, ! 0 legacy; 1 conventional common ABL; 2 matched independent ABLs
+  merge_seconds = -1, ! Required for modes 1 and 2; no periodic merging
   n_surf_cat = 3, ! if 1, no tiling. If > 1, the last category is open water
 /
 
 &seaice_info
   ni = 15, ! This is the number of layers in the ice
-  do_si_coupling = -1, ! if 1, couple to nxs. If 0, initialise and use thermoIce0. If -1, no response of sea ice to atmosphere. ICs below! if 2, use Winton
+  do_si_coupling = -1, ! required in modes 1/2: fixed thickness, evolving snow/ice temperatures
   ! This functionality needs to be adapted further! 
   ! Particularly making do_si_coupling=1 work...
   ! And making it work with thermoIce0. At this point, these conditions persist throughout the simulation

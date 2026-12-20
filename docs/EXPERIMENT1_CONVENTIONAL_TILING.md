@@ -1,4 +1,4 @@
-# Experiment 1: conventional surface tiling / common-ABL control
+# Conventional surface tiling / common-ABL control for the experiment suite
 
 Branch: `experiment/conventional-surface-tiling-20261216`. Based on the
 15 December audit commit `c796a90d36fa58f9877636988c7f6571fda8a036`.
@@ -9,7 +9,8 @@ Periodic merging in the legacy approach solves the full ABL separately
 over each surface before averaging the results. That is not conventional
 surface tiling, which first combines the surface exchange laws, then
 solves a single atmospheric column. The latter is implemented here without
-altering the legacy integration routine or its default settings.
+altering the legacy atmospheric integration routine. The example namelist now
+selects mode 1; old namelists that omit the switch still select mode 0.
 
 The new implementation retains each active tile's albedo, emissivity,
 roughness, saturated skin humidity, snow/ice temperatures and energy
@@ -68,7 +69,7 @@ tile individually, exactly as mode 1 does with a one-element tile array.
 The previous branch's independent-column results remain useful as a
 regression comparison but are not the cleanest matched control.
 
-## Heather: run the Experiment 1 pair
+## Heather: run paired simulations
 
 Use your existing Olivia compiler/modules and forcing, grid, date,
 surface fractions, thicknesses, roughnesses, snow cover, timestep,
@@ -98,17 +99,69 @@ For the matched independent experiment change only this key:
 surface_tiling_mode = 2, ! MATCHED_INDEPENDENT: one ABL per active tile
 ```
 
-Mode 0 (default; or omit the new key) is the previous code path.
-It respects legacy merge_seconds. Neither new mode periodically merges.
+Mode 0 (default if the key is omitted) is the previous atmospheric
+integration path. It respects legacy merge_seconds. The shared area
+remapper now uses more robust arithmetic in all modes. Neither new
+mode periodically merges.
 
-Required for the new modes: `do_si_coupling=-1` (fixed geometry;
-soil temperatures still evolve), `do_si_ics=1` (constant prescribed
-geometry) or 2 (fixed geometry initialised from file). Changing areas,
-legacy interactive melt and alternative ice thermodynamic modes are not
-supported by the new modes; the executable explicitly rejects them.
-Experiment 3 should continue using the existing mode 0 until extended.
+Required for both new modes: `do_si_coupling=-1` (prescribed ice and
+snow thickness; soil temperatures still evolve). These modes now support
+`do_si_ics=1` (constant prescribed geometry), 2 (fixed geometry
+initialised from file) and 3 (the prescribed Experiment 3 area pulse).
+Use the same ice/forcing namelist in the two modes. The optional
+single-surface configuration uses `do_tiling=0, n_surf_cat=1,
+do_si_ics=1`; provide one entry for each category-specific constant.
+There is no need to force a tiling layout for homogeneous cases. In a
+tiled constant-geometry run the last category is the residual open-water
+area as before. Active ice categories must have positive ice/snow
+thickness; inactive prescribed categories retain their specified geometry.
 
-Retain the same forcing settings in both runs:
+| Experiment | Settings for paired modes 1 and 2 |
+| --- | --- |
+| 1: fixed winter/summer and relaxation | `do_si_ics=1`, `repeat_forcing=-1`; vary relaxation times between pairs only |
+| 2: surface fractions, thin/thick ice, snow, roughness, meteorology/radiation | `do_si_ics=1`; vary existing category constants/forcing as designed |
+| 3: changing ice concentration | `do_si_ics=3`, `repeat_forcing=-1`; the final supplied SIC list is the open-water plateau |
+| 4: changing ERA5 meteorology | `repeat_forcing=0` (or 1 for the repeating daily cycle), `do_si_ics=1` or 2 for prescribed or file-initialised geometry |
+| Independent evaluation | Same modes when driven with the available matched ERA5-style forcing; a GABLS-specific prescribed-boundary driver is not provided |
+
+For Experiment 3 with three categories, for example, use
+`const_sic_init=0.6,0.2,0.2` for the reduced-ice plateau, or
+`0.8,0.0,0.2` for a two-surface case in the three-category layout.
+The fractions must sum to one. With two categories use `0.8,0.2`.
+Supply positive ice/snow thickness for category 1. The first five
+elapsed model days are closed (100% ice); at day 5 the surface opens
+at 1 percentage point/minute until the prescribed water fraction is
+reached; at day 6 it closes at the same rate. Intervening ice categories
+remain fixed. The schedule is calculated from elapsed time rather
+than accumulated increments so the plateau and closure are exact to
+floating-point precision. Both new modes use this same schedule.
+
+The donor-area remapper preserves the area-weighted air state (above
+the physical skin; all TKE levels), with double-precision weights
+and a difference-form weighted mean. Mode 1 retains an identical common
+air profile when area is redistributed; mode 2 gives newly covered or
+exposed areas their donor atmosphere and then allows the recipient column
+to adjust. Surface skin/moisture boundary conditions are restored for the
+recipient surface; soil remapping is an approximate temperature
+inheritance on physical depths, not an ice enthalpy budget. No reset of
+the smoothed ABL forcing height occurs at tile activation in either new
+mode; the next valid active-column depth enters the existing 30-minute
+filter. Inactive tile flux outputs are zero, and inactive per-tile
+profiles must be masked using the ice-concentration output.
+
+Interactive melt, alternative legacy ice thermodynamic schemes and
+arbitrary time series of externally prescribed fraction/thickness remain
+outside these offline experiment paths. The driver still only *initializes*
+geometry from external files (`do_si_ics=2`); `repeat_forcing=0`
+advances atmospheric forcing, not sea-ice input files. Prescribed
+geometry no longer requires unused Moorings files; the file-initialised
+path reads the selected product and, if requested, Moorings SST.
+For `repeat_forcing=1` the two new modes now repeat the first 24
+elapsed hours of forcing, correctly wrapping even when the run
+starts at a non-midnight UTC hour. Mode 0 retains the historical
+day-repeat indexing.
+
+Retain the same forcing settings within each paired run (fixed-forcing baseline shown):
 ```fortran
 repeat_forcing = -1,
 nudge_in_bl = 1.5,
@@ -143,10 +196,14 @@ must agree; choose a multi-surface case to test the hypothesis.
 - Mode 1 vs 2 may also change the diagnosed forcing height (and thus UG/VG
   and nudging profile) through the changed ABL; this is a feedback of the
   current framework. Retain those diagnostics to identify the contribution.
-- This is a fixed-geometry Experiment 1 implementation, not yet a general
-  conservative changing-area common-ABL model or a full moist-energy
-  budget closure (the legacy humidity clipping, melt-energy constraints
-  and transparent atmosphere still apply).
+- During Experiment 3, check that area changes do not directly alter
+  the common air profile, that the independent-column remapping preserves
+  grid-cell mean prognostics before surface adjustment, and that the
+  filtered forcing height and UG/VG proxy evolve without an artificial
+  reset. The approximate ice-temperature remap does not constitute a
+  conservative ice enthalpy or full moist-energy budget closure (the
+  legacy humidity clipping, melt-energy constraints and transparent
+  atmosphere still apply).
 
 A standalone regression using the actual solver and SOILTDM:
 ```bash
@@ -156,7 +213,8 @@ This requires only gfortran; it does not read forcing or use NetCDF.
 It tests identical surfaces, zero-area tiles, permutation, homogeneous
 air profiles, different heterogeneous skins and fluxes, matched
 independent divergence, five-day fixed winter forcing, a six-hour timestep
-comparison and a one-day summer stability case. These synthetic forcing
+comparison, a one-day summer stability case, the eight-day prescribed
+opening/resealing pulse in both modes, and varying atmospheric inputs. These synthetic forcing
 cases are numerical tests, not substitutes for Heather's Experiment 1.
 
 ## Local verification (16 December 2026)
@@ -180,3 +238,45 @@ mosaic regression passed with bounds checking at -O2:
 These are numerical checks with idealised forcing, not validated physical
 results. A linked build against Heather's exact Olivia dependencies and
 the actual ERA5 Experiment 1 run remain to be checked on Olivia.
+
+
+## Extension verification (20 December 2026)
+
+GNU Fortran 14.2.0: the updated atmospheric mosaic, actual area
+remapper and main Fortran driver compiled with bounds checking. The
+full standalone numerical regression passed, including the original
+fixed-forcing cases. Both modes completed an eight-day synthetic
+winter experiment (five days closed, 20-minute opening to 20% water,
+one day of the pulse, 20-minute closure, then recovery), followed by a
+day of varying atmospheric reference profiles and longwave forcing.
+The maximum difference in area-weighted atmospheric temperature
+immediately across remapping (before the atmospheric/surface update)
+was 6.1e-6 K; U, V, specific humidity, condensate and TKE passed their
+respective conservation checks. The common atmospheric profiles
+remained identical at remapping, and the filtered height evolved
+without a model-top reset. The prescribed thicknesses did not change.
+The matched solver produced finite, bounded states in both modes.
+The linked driver was also exercised using a one-point synthetic
+NetCDF grid and ERA-style forcing files (all 12 pressure levels,
+surface pressure, humidity and radiation). All eight smoke runs
+completed successfully:
+- Single prescribed surface in both modes, 24 hours: netCDF temperature
+  profiles were identical (0 K maximum difference).
+- File-initialised ERA ice concentration with time-varying atmospheric
+  forcing in both modes, 24 hours: the pressure-level temperature record
+  varied by the prescribed 4 K range; temperatures remained finite.
+- Eight-day Experiment 3 in both modes: hourly NetCDF output reproduced
+  the 0/20/0% water pulse and constant 20% intermediate ice; maximum
+  sum-of-fractions error was 1.5e-8. Inactive-water sensible flux was
+  exactly zero; mode 1 atmospheric temperature above the skin was
+  identical across surface categories at all output times.
+- Repeating-day forcing, both modes, 48 hours starting at 06 UTC:
+  two identical sets of 24 hourly forcing records (0 K repeat error);
+  first-day values agreed with the expected interpolation and wrap
+  to 1.7e-5 K, including a deliberately nonperiodic test input.
+
+These are synthetic integration and I/O checks; Heather's actual ERA5
+cases still need a clean Olivia build and physical verification. The
+legacy time driver's day-block termination convention is unchanged
+and neither external changing ice geometry nor an atmospheric restart
+workflow was tested.

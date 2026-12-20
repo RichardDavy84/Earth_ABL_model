@@ -18,32 +18,30 @@ subroutine reinitialize_columns(sic_before,sic,ncat,n_atm,nice,tsoil, &
      p_col(n_atm,ncat),tld_col(n_atm,ncat)
   real,intent(inout)::ustar_col(ncat),blht_col(ncat),rif_blht_col(ncat),gflux_col(ncat),h0_col(ncat),e0_col(ncat)
   real,intent(inout)::tsoil(nice,ncat),zsoil(nice,ncat),dedzs(nice,ncat),dzeta(ncat)
-  real::gain(ncat),loss(ncat),transfer(ncat,ncat),weights(ncat),total_loss,depth,h,skin,tmelt
+  double precision::gain(ncat),loss(ncat),weights(ncat),total_loss
+  real::depth,h,skin,tmelt
   real::old_tsoil(nice,ncat),old_zsoil(nice,ncat),new_profile(nice),newz(nice),newdedzs(nice)
-  real::src,ts,frac,src_depth
-  real,parameter::tbot=271.39,tol=1.e-7
+  real::ts,frac,src_depth
+  real,parameter::tbot=271.39
   integer::i,j,k,l
   if (abs(sum(sic_before)-1.)>1.e-5 .or. abs(sum(sic)-1.)>1.e-5) &
       error stop 'Column remapping requires normalized fractions'
-  gain=max(0.,sic-sic_before)
-  loss=max(0.,sic_before-sic)
+  if (any(.not.ieee_is_finite(sic_before)) .or. any(.not.ieee_is_finite(sic)) .or. &
+      any(sic_before<0.) .or. any(sic<0.)) error stop 'Invalid column remapping fractions'
+  gain=max(0.d0,dble(sic)-dble(sic_before))
+  loss=max(0.d0,dble(sic_before)-dble(sic))
   total_loss=sum(loss)
-  transfer=0.
-  if (sum(gain)>tol .and. total_loss>tol) then
-    if (abs(sum(gain)-total_loss)>1.e-5) error stop 'Unbalanced category transfer'
-    do i=1,ncat
-      transfer(:,i)=loss*gain(i)/total_loss
-    enddo
-  endif
+  if (abs(sum(gain)-total_loss)>1.d-5) error stop 'Unbalanced category transfer'
   ! Immutable donor columns: growing columns are never used as donors,
   ! and weights are zero for donors with no actual area loss.
   old_tsoil=tsoil
   old_zsoil=zsoil
   do i=1,ncat
     if (sic(i)<=0.) cycle
-    weights=transfer(:,i)
-    weights(i)=min(sic_before(i),sic(i))
-    if (gain(i)>tol) then
+    weights=0.d0
+    if (total_loss>0.d0) weights=loss*(gain(i)/total_loss)
+    weights(i)=dble(min(sic_before(i),sic(i)))
+    if (gain(i)>0.d0 .and. total_loss>0.d0) then
       weights=weights/sum(weights)
       call remap_profile(u_col,i,weights)
       call remap_profile(v_col,i,weights)
@@ -70,8 +68,9 @@ subroutine reinitialize_columns(sic_before,sic,ncat,n_atm,nice,tsoil, &
       h0_col(i)=0.
       e0_col(i)=0.
     else
-      weights=0.
-      weights(i)=1.
+      if (sic_before(i)<=0.) error stop 'New tile has no atmospheric donor'
+      weights=0.d0
+      weights(i)=1.d0
     endif
 
     h=sit(i)+snt(i)
@@ -87,7 +86,7 @@ subroutine reinitialize_columns(sic_before,sic,ncat,n_atm,nice,tsoil, &
       ! Rebuild the receiving grid and sample donor temperatures at
       ! physical depths. No copy by array index. For unknown external
       ! ice growth, newly added material tends toward the freezing base.
-      if (gain(i)>tol .or. abs(h+old_zsoil(nice,i))>1.e-5) then
+      if (gain(i)>0.d0 .or. abs(h+old_zsoil(nice,i))>1.e-5) then
         call compute_dzeta(h,ct_ice(i),dzeta(i),nice)
         call subsoilt_dedzs(newdedzs,newz,dzeta(i),ct_ice(i),nice)
         new_profile=0.
@@ -134,15 +133,18 @@ contains
   subroutine remap_profile(x,receiver,w)
     real,intent(inout)::x(n_atm,ncat)
     integer,intent(in)::receiver
-    real,intent(in)::w(ncat)
-    real::new_value(n_atm)
-    integer::donor
-    new_value=0.
+    double precision,intent(in)::w(ncat)
+    double precision::new_value(n_atm)
+    integer::donor,anchor
+    ! Accumulate differences about a valid anchor. Identical air profiles
+    ! (common ABL) are carried across an area change without roundoff.
+    anchor=maxloc(w,dim=1)
+    new_value=dble(x(:,anchor))
     do donor=1,ncat
-      if (w(donor)<=0.) cycle
+      if (w(donor)<=0.d0) cycle
       if (.not.all(ieee_is_finite(x(:,donor)))) error stop 'Invalid atmospheric donor column'
-      new_value=new_value+w(donor)*x(:,donor)
+      new_value=new_value+w(donor)*(dble(x(:,donor))-dble(x(:,anchor)))
     enddo
-    x(:,receiver)=new_value
+    x(:,receiver)=real(new_value)
   end subroutine remap_profile
 end subroutine reinitialize_columns

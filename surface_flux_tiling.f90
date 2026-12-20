@@ -10,12 +10,38 @@ module surface_flux_tiling
   use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
   implicit none
   private
-  public :: integrate_surface_mosaic
+  public :: integrate_surface_mosaic, prescribed_ice_pulse
 
   real, parameter :: cp=1010., rgas=287., latent=2.5e6, sbc=5.67e-8, &
        emin=1.e-7, pi=4.*atan(1.)
   real, parameter :: levels(12)=[1000.,975.,950.,925.,900.,875.,850.,825.,800.,775.,750.,700.]
 contains
+
+  ! Experiment 3: the supplied fractions describe the open-water plateau.
+  ! Days 0--4 closed; day 5 open at 1 percentage point per minute;
+  ! day 6 close at the same rate. Use absolute elapsed seconds so the
+  ! schedule is independent of cumulative floating-point timestep errors.
+  ! The first ice category exchanges area with the last (water) category;
+  ! all intermediate ice fractions are held fixed.
+  subroutine prescribed_ice_pulse(target,day,seconds_into_day,area)
+    real,intent(in)::target(:)
+    integer,intent(in)::day,seconds_into_day
+    real,intent(out)::area(size(target))
+    real::opening,water
+    integer::n
+    n=size(target)
+    if (n<2 .or. any(.not.ieee_is_finite(target)) .or. any(target<0.) .or. &
+        abs(sum(target)-1.)>1.e-6) error stop 'Invalid Experiment 3 target fractions'
+    if (day<0 .or. seconds_into_day<0 .or. seconds_into_day>86400) &
+      error stop 'Invalid Experiment 3 elapsed time'
+    opening=0.01*real(seconds_into_day)/60.
+    water=0.
+    if (day==5) water=min(target(n),opening)
+    if (day==6) water=max(0.,target(n)-opening)
+    area=target
+    area(n)=water
+    area(1)=max(0.,1.-sum(target(2:n-1))-water)
+  end subroutine prescribed_ice_pulse
 
   ! All mean variables above z=0 and all TKE levels belong to ONE column.
   ! The tile dimension is retained for surface states and legacy output.
@@ -253,7 +279,8 @@ contains
     sun_decl=.3979486*sin(slon*pi/180.)
     sin_elev=sqrt(1.-sun_decl**2)*cos(rlat*pi/180.)*cos(ha)+sun_decl*sin(rlat*pi/180.)
 
-    ! Tile-specific radiation and thermodynamics. Fixed geometry only.
+    ! Tile-specific radiation and fixed-thickness thermodynamics. Tile area
+    ! and any donor-surface inheritance are handled upstream by the driver.
     gflux=0.; lw_net=0.; sw_net=0.; h0=0.; e0=0.
     do i=1,ncat
       if (area(i)<=0.) cycle

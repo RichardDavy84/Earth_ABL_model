@@ -72,7 +72,7 @@ PROGRAM ABL
   ! Time information
   !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
   type(datetime) :: time, next_time, time0, time1, ERA_time
-  type(timedelta) :: dt, merge_dt
+  type(timedelta) :: dt
 
   ! Variables for the three dimensional model
   ! Grid points of the model are in a 2D array
@@ -96,8 +96,7 @@ PROGRAM ABL
 !  TYPE(input_var) :: ntlw_now,ntsw_now,mslhf_now,msshf_now
   TYPE(input_var) :: u850_next,v850_next,t850_next,sdlw_next,sdsw_next, q2m_next, d2m_next
 !  TYPE(input_var) :: ntlw_next,ntsw_next,mslhf_next,msshf_next
-  TYPE(input_var) :: sic_now,sit_now, snt_now, sic_next,sit_next, snt_next ! From nextsim
-  TYPE(input_var) :: sst_now,sst_next
+  TYPE(input_var) :: sst_now
   TYPE(input_var) :: sic_init, sit_init, snt_init, sic2_init, sit2_init, snt2_init ! Currently from nextsim or ERA5
 !  REAL :: u850, v850, t850, sdlw, sdsw, q2m, q1, q2 !, ntlw, ntsw,mslhf,msshf
   REAL :: sdlw, sdsw, q2m, q1, q2 !, ntlw, ntsw,mslhf,msshf
@@ -171,10 +170,10 @@ PROGRAM ABL
   REAL :: area_conc
   REAL, ALLOCATABLE :: tile_fraction(:)
   LOGICAL :: fractions_ok
-  INTEGER :: do_merge_columns, do_tiling, merge_seconds, do_si_coupling, use_d2m, do_si_ics, nudge_q2m, nudge_level, read_sst
+  INTEGER :: do_tiling, do_si_coupling, use_d2m, do_si_ics, nudge_q2m, nudge_level, read_sst
   INTEGER :: surface_tiling_mode, tile_first, tile_last
   REAL, ALLOCATABLE :: mosaic_fraction(:)
-  REAL :: nudge_above_bl, nudge_in_bl, fac_perc_per_min, fac_to_increment
+  REAL :: nudge_above_bl, nudge_in_bl
   REAL :: wind_transition_m, blht_raw
   REAL :: ug_ref_offset_m, ug_column, vg_column
   REAL :: ug_p_ref, ug_z_ref, z_extra
@@ -205,10 +204,9 @@ PROGRAM ABL
   !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
   ! Misc internal variables
   !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
-  INTEGER :: jm, jh, jd, hr_out, mnt_out, m, n, nmts, n_si, n_si2
+  INTEGER :: jm, jh, hr_out, mnt_out, m, n, nmts, n_si, n_si2
   INTEGER :: mnt_out_ds
   INTEGER :: ds
-  INTEGER :: merge_ds, merge_cnt
   CHARACTER(LEN=256) :: fname, lon_name, lat_name, mask_name
   CHARACTER(LEN=256) :: si_ics_ftype, seaice_ics_dir, forcing_dir
   REAL :: ha, tint
@@ -224,13 +222,15 @@ PROGRAM ABL
   REAL :: q0_val
 
   INTEGER :: time_c, time_cr, time_cm, elapsed_days
+  INTEGER :: namelist_status
+  CHARACTER(len=512) :: namelist_message
 
 !  REAL :: height_hPa
  
   ! Read basic namelist
   namelist /grid_info/ fname, lon_name, lat_name, mask_name, land_value 
   namelist /time_info/ s_year, s_month, s_day, s_hour, e_year, e_month, e_day, e_hour, timestep, mnt_out, hr_out 
-  namelist /merge_info/ do_tiling, merge_seconds, n_surf_cat, surface_tiling_mode
+  namelist /merge_info/ do_tiling, n_surf_cat, surface_tiling_mode
   namelist /seaice_info/ ni, do_si_coupling, do_si_ics, seaice_ics_dir, si_ics_ftype, read_sst 
   namelist /forcing_info/ forcing_dir, repeat_forcing, use_d2m, nudge_q2m, nudge_level, &
           nudge_above_bl, nudge_in_bl, nudge_grad, &
@@ -239,8 +239,11 @@ PROGRAM ABL
           const_sic_init, const_sit_init, const_snt_init, const_albedo, const_semis
   namelist /debug_info/ print_out
 
-  ! Defaults apply when the namelist omits these entries.
-  surface_tiling_mode=0 ! 0=legacy, 1=common ABL, 2=matched independent ABLs
+  ! A mode must be selected explicitly; there is no fallback solver.
+  surface_tiling_mode=-1
+  do_tiling=-1
+  n_surf_cat=0
+  ! Defaults for shared, physical forcing parameters.
   nudge_in_bl=default_nudge_in_bl_hours
   nudge_above_bl=default_nudge_above_bl_hours
   wind_transition_m = 400.0
@@ -248,7 +251,14 @@ PROGRAM ABL
   open(unit=10, file='setup_info.nml', status='old')
   read(10, nml=grid_info)
   read(10, nml=time_info)
-  read(10, nml=merge_info)
+  read(10, nml=merge_info, iostat=namelist_status, iomsg=namelist_message)
+  if (namelist_status /= 0) then
+    print *, 'Invalid &merge_info: ', trim(namelist_message)
+    error stop 'Remove merge_seconds; set surface_tiling_mode=1 (conventional) or 2 (independent)'
+  endif
+  if (surface_tiling_mode/=1 .and. surface_tiling_mode/=2) &
+    error stop 'Explicit surface_tiling_mode=1 (conventional) or 2 (independent) is required'
+  if (do_tiling/=0 .and. do_tiling/=1) error stop 'Explicit do_tiling=0 or 1 is required'
   read(10, nml=seaice_info)
   read(10, nml=forcing_info)
 
@@ -285,24 +295,17 @@ PROGRAM ABL
   if (any(const_z0 <= 0.) .or. any(const_ct_ice <= 0.)) error stop 'Invalid roughness/grid stretching'
   if (do_tiling /= 0 .and. n_surf_cat < 2) error stop 'Tiling requires ice and water categories'
   if (do_tiling == 0 .and. do_si_ics /= 1) error stop 'Single-column mode requires prescribed surface (do_si_ics=1)'
-  if (surface_tiling_mode<0 .or. surface_tiling_mode>2) error stop 'Invalid surface_tiling_mode (0,1,2)'
-  if (surface_tiling_mode/=0) then
-    if ((do_tiling/=0 .and. do_tiling/=1) .or. merge_seconds/=-1) &
-      error stop 'Flux-first modes require do_tiling=0 or 1 and merge_seconds=-1'
-    if (do_tiling==0 .and. n_surf_cat/=1) &
-      error stop 'Flux-first single-column mode requires n_surf_cat=1'
-    if (do_si_coupling/=-1 .or. do_si_ics<1 .or. do_si_ics>3) &
-      error stop 'Flux-first modes require prescribed thickness: do_si_coupling=-1, do_si_ics=1, 2 or 3'
-    if (do_si_ics==3) then
-      if (abs(sum(const_sic_init)-1.)>1.e-6) error stop 'Experiment 3 fractions must sum to one'
-      if (const_sic_init(1)+const_sic_init(n_surf_cat)>0. .and. &
-          const_sit_init(1)+const_snt_init(1)<=1.e-8) &
-        error stop 'Experiment 3 requires positive ice thickness in category 1'
-    endif
+  if (do_tiling==0 .and. n_surf_cat/=1) &
+    error stop 'Single-surface geometry requires n_surf_cat=1'
+  if (do_si_coupling/=-1 .or. do_si_ics<1 .or. do_si_ics>3) &
+    error stop 'Both modes require prescribed thickness: do_si_coupling=-1, do_si_ics=1, 2 or 3'
+  if (do_si_ics==3) then
+    if (abs(sum(const_sic_init)-1.)>1.e-6) error stop 'Experiment 3 fractions must sum to one'
+    if (const_sic_init(1)+const_sic_init(n_surf_cat)>0. .and. &
+        const_sit_init(1)+const_snt_init(1)<=1.e-8) &
+      error stop 'Experiment 3 requires positive ice thickness in category 1'
   endif
   select case(surface_tiling_mode)
-  case(0)
-    print *, 'Atmosphere configuration: LEGACY (merge_seconds=',merge_seconds,')'
   case(1)
     print *, 'Atmosphere configuration: CONVENTIONAL_TILING (one common ABL, aggregated surface fluxes)'
   case(2)
@@ -360,19 +363,7 @@ PROGRAM ABL
   ERA_time = time0
   print *, "start and end:",s_year,"-",e_month,"-",s_day,"h",s_hour," to ",e_year,"-",e_month,"-",e_day,"h",e_hour
 
-  if (merge_seconds.gt.0) then
-    merge_dt=timedelta(seconds=merge_seconds)
-    merge_ds=merge_dt%getSeconds()
-  else
-    merge_ds=merge_seconds ! This means it will never be equal to merge_cnt, since merge_cnt is positive
-  endif
-  merge_cnt=0
-  
-  if (do_tiling.eq.0) then
-    ncat = 1 ! check this works...
-  else
-    ncat = n_surf_cat
-  endif
+  ncat = n_surf_cat
 
   if (print_out.eq.1) then
       print *, "about to allocate arrays"
@@ -649,19 +640,8 @@ PROGRAM ABL
       print *, "HCR time: ", time_c, time_cr, time_cm
       print *, "about to read in init seaice"
   endif
-  ! The new offline modes only need the geometry actually selected below.
-  ! Preserve the legacy driver's initialization path for mode 0.
-  if (surface_tiling_mode==0) then
-  call sic_now%init("sic",seaice_ics_dir, rlon, rlat, time0,"Moorings")
-  call sit_now%init("sit",seaice_ics_dir, rlon, rlat, time0,"Moorings")
-  call snt_now%init("snt",seaice_ics_dir, rlon, rlat, time0,"Moorings")
-  call sic_next%init("sic",seaice_ics_dir, rlon, rlat, time0,"Moorings")
-  call sit_next%init("sit",seaice_ics_dir, rlon, rlat, time0,"Moorings")
-  call snt_next%init("snt",seaice_ics_dir, rlon, rlat, time0,"Moorings")
-
-  call sst_now%init("sst",seaice_ics_dir, rlon, rlat, time0,"Moorings")
-  call sst_next%init("sst",seaice_ics_dir, rlon, rlat, time0,"Moorings")
-  elseif (do_si_ics==2 .and. read_sst==1) then
+  ! Both modes read only the selected input geometry and optional SST.
+  if (do_si_ics==2 .and. read_sst==1) then
     call sst_now%init("sst",seaice_ics_dir, rlon, rlat, time0,"Moorings")
   endif
 
@@ -716,30 +696,7 @@ PROGRAM ABL
   !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
   ! Initialisation
   !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
-  if (print_out.eq.1) then
-      print *, "reading sic_now"
-  endif
-  if (surface_tiling_mode==0) then
-  call sic_now%read_input(time0, "Moorings")
-  if (print_out.eq.1) then
-      print *, "read_input some a1"
-      CALL system_clock(time_c, time_cr, time_cm)
-      print *, "HCR time: ", time_c, time_cr, time_cm
-  endif
-  call sit_now%read_input(time0, "Moorings")
-  if (print_out.eq.1) then
-      print *, "read_input some a2"
-      CALL system_clock(time_c, time_cr, time_cm)
-      print *, "HCR time: ", time_c, time_cr, time_cm
-  endif
-  call snt_now%read_input(time0, "Moorings")
-  if (print_out.eq.1) then
-      print *, "read_input some a3"
-      CALL system_clock(time_c, time_cr, time_cm)
-      print *, "HCR time: ", time_c, time_cr, time_cm
-  endif
-  endif ! legacy geometry read
-  if (read_sst.eq.1 .and. (surface_tiling_mode==0 .or. do_si_ics==2)) then
+  if (read_sst.eq.1 .and. do_si_ics==2) then
       call sst_now%read_input(time0, "Moorings")
       CALL system_clock(time_c, time_cr, time_cm)
       print *, "HCR time: ", time_c, time_cr, time_cm
@@ -1046,12 +1003,7 @@ PROGRAM ABL
         ! Now, for the EXPERIMENT 03 modification: 
         !    we want columns that are not the first or last to remain the same
         !    we want the last column (open water) to be put in the first column
-        if (surface_tiling_mode/=0) then
-          call prescribed_ice_pulse(const_sic_init,0,0,sic(m,n,:))
-        else
-          sic(m,n,1) = MIN(sic(m,n,1) + const_sic_init(ncat),1.)
-          sic(m,n,ncat) = 0.
-        endif
+        call prescribed_ice_pulse(const_sic_init,0,0,sic(m,n,:))
       endif
 
       print *, "initialised seaice"
@@ -1070,15 +1022,15 @@ PROGRAM ABL
       if (ncat > 1 .or. sit(m,n,1)+snt(m,n,1) <= 0.) tsoil(m,n,:,ncat)=sst(m,n)
       zsoil(m,n,:,:) = 0.
 
-      ! Prescribed categories in the new modes retain their thickness even
+      ! Prescribed categories retain their thickness even
       ! when inactive; do not silently move area or erase ice properties.
       ! File-derived ice retains the legacy geometry sanitization.
-      if (ncat > 1 .and. (surface_tiling_mode==0 .or. do_si_ics==2)) &
+      if (ncat > 1 .and. do_si_ics==2) &
         call check_seaice_values(sic(m,n,:),sit(m,n,:),snt(m,n,:),ncat)
       call canonical_tile_fractions(sic(m,n,:),do_tiling.ne.0,tile_fraction,fractions_ok)
       if (.not. fractions_ok) error stop 'Invalid initial tile fractions'
       sic(m,n,:)=tile_fraction
-      if (surface_tiling_mode/=0 .and. ncat>1) then
+      if (ncat>1) then
         if (any(tile_fraction(:ncat-1)>0. .and. &
                 sit(m,n,:ncat-1)+snt(m,n,:ncat-1)<=1.e-8)) &
           error stop 'Active ice category has zero ice/snow thickness'
@@ -1182,7 +1134,7 @@ PROGRAM ABL
   endif
 
   ! Initialise output files
-  call srfv_all%init('SRFV-ALL.nc', mgr, ngr, mask, rlon, rlat)
+  call srfv_all%init('SRFV-ALL.nc', mgr, ngr, mask, rlon, rlat, surface_tiling_mode=surface_tiling_mode)
   call srfv_all%add_var("dummy")
   call srfv_all%add_var("E0",long_name="Turbulent kinetic energy at first stress level",units="m2 s-2")
   call srfv_all%add_var("u*",units="m s-1")
@@ -1218,7 +1170,7 @@ PROGRAM ABL
   call srfv_all%add_var("blht_stress",units="m",long_name="Area mean 5 percent stress BL height",missing_value=-9999.)
 !  print *, "Initialised srfv "
 
-  call Turb%init('Turb.nc', mgr, ngr, mask, rlon, rlat, zt=zt)
+  call Turb%init('Turb.nc', mgr, ngr, mask, rlon, rlat, zt=zt, surface_tiling_mode=surface_tiling_mode)
   call Turb%add_var("dummy", "zt")
   call Turb%add_var("e", "zt")
   call Turb%add_var("uw", "zt")
@@ -1249,7 +1201,7 @@ PROGRAM ABL
   endif
 
 
-  call Met%init('Met.nc', mgr, ngr, mask, rlon, rlat, zm=zm)
+  call Met%init('Met.nc', mgr, ngr, mask, rlon, rlat, zm=zm, surface_tiling_mode=surface_tiling_mode)
   call Met%add_var("dummy", "zm")
   call Met%add_var("u", "zm",units="m s-1")
   call Met%add_var("v", "zm",units="m s-1")
@@ -1271,7 +1223,7 @@ PROGRAM ABL
   call Met%add_var("nudge_dt","zm",units="K s-1")
 
   ! Whether ncat > 1 or not, we create this. This is so that if ncat = 1, we can check Met_SI1 = Met (validation)
-  call Met_SI1%init('Met_SI1.nc', mgr, ngr, mask, rlon, rlat, zm=zm)
+  call Met_SI1%init('Met_SI1.nc', mgr, ngr, mask, rlon, rlat, zm=zm, surface_tiling_mode=surface_tiling_mode)
   call Met_SI1%add_var("dummy", "zm")
   call Met_SI1%add_var("u", "zm",units="m s-1")
   call Met_SI1%add_var("v", "zm",units="m s-1")
@@ -1281,7 +1233,7 @@ PROGRAM ABL
   call Met_SI1%add_var("qi", "zm",units="kg kg-1")
 
   if (ncat.gt.1) then
-      call Met_SI2%init('Met_SI2.nc', mgr, ngr, mask, rlon, rlat, zm=zm)
+      call Met_SI2%init('Met_SI2.nc', mgr, ngr, mask, rlon, rlat, zm=zm, surface_tiling_mode=surface_tiling_mode)
       call Met_SI2%add_var("dummy", "zm")
       call Met_SI2%add_var("u", "zm",units="m s-1")
       call Met_SI2%add_var("v", "zm",units="m s-1")
@@ -1291,7 +1243,7 @@ PROGRAM ABL
       call Met_SI2%add_var("qi", "zm",units="kg kg-1")
     
       if (ncat.gt.2) then
-          call Met_SI3%init('Met_SI3.nc', mgr, ngr, mask, rlon, rlat, zm=zm)
+          call Met_SI3%init('Met_SI3.nc', mgr, ngr, mask, rlon, rlat, zm=zm, surface_tiling_mode=surface_tiling_mode)
           call Met_SI3%add_var("dummy", "zm")
           call Met_SI3%add_var("u", "zm",units="m s-1")
           call Met_SI3%add_var("v", "zm",units="m s-1")
@@ -1305,13 +1257,13 @@ PROGRAM ABL
   print *, "zm",zm
   print *, "zp",zp
 
-  call ERA_vals%init('ERA_values.nc', mgr, ngr, mask, rlon, rlat, zp=zp)
+  call ERA_vals%init('ERA_values.nc', mgr, ngr, mask, rlon, rlat, zp=zp, surface_tiling_mode=surface_tiling_mode)
   call ERA_vals%add_var("dummy","zp")
   call ERA_vals%add_var("ERA_t","zp") 
   call ERA_vals%add_var("ERA_u","zp") 
   call ERA_vals%add_var("ERA_v","zp") 
 
-  call srfv_balance%init('SRFV-BALANCE.nc', mgr, ngr, mask, rlon, rlat)
+  call srfv_balance%init('SRFV-BALANCE.nc', mgr, ngr, mask, rlon, rlat, surface_tiling_mode=surface_tiling_mode)
   call srfv_balance%add_var("dummy")
   call srfv_balance%add_var("gflux1")
   call srfv_balance%add_var("lw_net1")
@@ -1333,7 +1285,7 @@ PROGRAM ABL
     call srfv_balance%add_var("e03")
   endif
 
-  call ice_layers%init('ice_layers.nc', mgr, ngr, mask, rlon, rlat, nz=ni)
+  call ice_layers%init('ice_layers.nc', mgr, ngr, mask, rlon, rlat, nz=ni, surface_tiling_mode=surface_tiling_mode)
   call ice_layers%add_var("dummy","nz")
   call ice_layers%add_var("tsoil1","nz")
   call ice_layers%add_var("zsoil1","nz")
@@ -1350,7 +1302,8 @@ PROGRAM ABL
 
   !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
   ! Output initial conditions
-  call init_cond%init('INIT_COND.nc', mgr, ngr, mask, rlon, rlat, zm=zm, zt=zt,nz=ni)
+  call init_cond%init('INIT_COND.nc', mgr, ngr, mask, rlon, rlat, zm=zm, zt=zt,nz=ni, &
+                      surface_tiling_mode=surface_tiling_mode)
 
   call init_cond%add_var("U", "zm")
   call init_cond%add_var("V", "zm")
@@ -1430,8 +1383,8 @@ PROGRAM ABL
 !$OMP& PRIVATE(ug_column, vg_column, ug_p_ref, ug_z_ref) &
 !$OMP& PRIVATE(tile_fraction, fractions_ok, ug_proxy_status, sic_before) &
 !$OMP& PRIVATE(mosaic_fraction, tile_first, tile_last) &
-!$OMP& PRIVATE(area_conc, slon, jd, ha, do_merge_columns) &
-!$OMP& FIRSTPRIVATE(time, merge_cnt, loaded_already)
+!$OMP& PRIVATE(area_conc, slon, ha) &
+!$OMP& FIRSTPRIVATE(time, loaded_already)
 
   allocate(mosaic_fraction(ncat))
   allocate(u_era_tile(nj,ncat), v_era_tile(nj,ncat), p_proxy(nj+1))
@@ -1448,7 +1401,6 @@ PROGRAM ABL
   do while ( time <= time1 )
     print *, "starting"
     slon = (time%yearday()/365.2425)*360
-    jd = time%getDay()
     elapsed_days = elapsed_days + 1
     do jh = 1, 24
 
@@ -1458,23 +1410,12 @@ PROGRAM ABL
           ! ERA_time remains as t0
           next_time = ERA_time ! ERA_time is set
       elseif (repeat_forcing.eq.1) then
-          if (surface_tiling_mode/=0) then
-              ! Repeat the first 24 elapsed hours, including starts
-              ! at nonzero UTC hours. Wrap exactly at the day boundary.
-              ERA_time = time0 + timedelta(hours=jh-1)
-              if (jh==24) then
-                  next_time = time0
-              else
-                  next_time = ERA_time + timedelta(hours=1)
-              endif
+          ! Repeat the first 24 elapsed hours and wrap at the day boundary.
+          ERA_time = time0 + timedelta(hours=jh-1)
+          if (jh==24) then
+              next_time = time0
           else
-              ! Keep the historical day-repeat indexing in mode 0.
-              ERA_time = time0 + timedelta(hours=time%getHour())
-              if (time%getHour().eq.23) then
-                  next_time = time0
-              else
-                  next_time = ERA_time + timedelta(hours=1)
-              endif
+              next_time = ERA_time + timedelta(hours=1)
           endif
       else
           ERA_time = time    
@@ -1494,9 +1435,6 @@ PROGRAM ABL
           else
               call q2m_now%read_input(ERA_time, "ERA")
           endif
-    !      call sic_now%read_input(time, "Moorings")
-    !      call sit_now%read_input(time, "Moorings")
-    !      call snt_now%read_input(time, "Moorings")
     
           call t850_next%read_input(next_time, "ERA")
           call u850_next%read_input(next_time, "ERA")
@@ -1508,9 +1446,6 @@ PROGRAM ABL
           else
               call q2m_next%read_input(next_time, "ERA")
           endif
-    !      call sic_next%read_input(next_time, "Moorings")
-    !      call sit_next%read_input(next_time, "Moorings")
-    !      call snt_next%read_input(next_time, "Moorings")
     
           call t700_now%read_input(ERA_time, "ERA")
           call u700_now%read_input(ERA_time, "ERA")
@@ -1596,13 +1531,6 @@ PROGRAM ABL
       do jm = 1, nmts
         ha = (1.*jm/nmts+jh-1.)/24.*2.*pi-pi     ! Hour angle in radians
 
-        if (merge_cnt.eq.merge_ds) then
-          do_merge_columns = 1 ! ULTIMATELY, THIS NEEDS TO UPDATE BASED ON COUPLING 
-          merge_cnt = 0.
-        else
-          do_merge_columns = 0
-        endif
-
 !$OMP DO
         do m = 1, mgr
          do n = 1, ngr
@@ -1645,49 +1573,10 @@ PROGRAM ABL
             ! Keep track of the same canonical fractions before area changes.
             sic_before = tile_fraction
 
-            if (do_si_ics.eq.3 .and. surface_tiling_mode/=0) then
-                ! Evaluate the prescribed pulse from elapsed time, not by
-                ! accumulating increments; preserve all intermediate tiles.
+            if (do_si_ics.eq.3) then
+                ! Prescribed elapsed-time pulse; preserve all intermediate tiles.
                 call prescribed_ice_pulse(const_sic_init,elapsed_days,(jh-1)*3600+jm*ds,sic(m,n,:))
-            elseif (do_si_ics.eq.3) then
-                ! Legacy pulse for reproducibility.
-                fac_perc_per_min = 1. ! percent per minute to adapt expt3 concentration
-                fac_to_increment = (fac_perc_per_min/100.)/(60./ds)
-                if (elapsed_days.eq.5) then
-                    sic(m,n,1) = MAX(sic(m,n,1)-fac_to_increment,const_sic_init(1)) ! restore to ICs
-                    sic(m,n,ncat) = MIN(sic(m,n,ncat)+fac_to_increment,const_sic_init(ncat)) ! restore to ICs
-                elseif (elapsed_days.eq.6) then
-                    sic(m,n,1) = MIN(sic(m,n,1)+fac_to_increment,MIN(const_sic_init(1) + const_sic_init(ncat),1.))
-                    sic(m,n,ncat) = MAX(sic(m,n,ncat)-fac_to_increment,0.)
-                else
-                    sic(m,n,1) = MIN(const_sic_init(1) + const_sic_init(ncat),1.)
-                    sic(m,n,ncat) = 0.
-                endif
             endif
-            ! print *, "HCREXP3",elapsed_days,sic(m,n,:)
-
-!!!!!!!!!!!!!!! HERE WE WILL READ IN SI VALUES FROM COUPLER
-!           QUESTION: do we want to do this interpolation for sic, sit and snt
-!           too??? At the moment, do that...
-!           ANSWER: ultimately, these will be at the coupling timestep. Quicker
-!           to read in every m,n each timestep? Or store as a 2d array each
-!           coupling timestep?
-!            if (do_merge_columns.eq.1) then
-!              sit = sit_now%get_point(m,n)
-!              snt = snt_now%get_point(m,n)
-!              sic = sic_now%get_point(m,n)
-!            endif
-!            snt = hourint(tint, snt_now%get_point(m,n), snt_next%get_point(m,n))
-!            sic = hourint(tint, sic_now%get_point(m,n), sic_next%get_point(m,n))
-!            sit = hourint(tint, sit_now%get_point(m,n), sit_next%get_point(m,n))
-
-!            !!!!!! INITIALISE SEA ICE GRID !!!!!
-!            !! Note: this may need to move based on where we do the nextsim coupling
-!            ! dzeta=-4./200 !alog(.2/z0+1.)/(ni-1.)
-!            do n_si = 1,ncat
-!              call subsoilt_dedzs(dedzs(m,n,:,n_si),zsoil(m,n,:,n_si),dzeta(m,n,n_si),ct_ice(m,n,n_si),ni)
-!            enddo
-!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
 
             call canonical_tile_fractions(sic(m,n,:),do_tiling.ne.0,tile_fraction,fractions_ok)
             if (.not. fractions_ok) then
@@ -1705,9 +1594,8 @@ PROGRAM ABL
                 ct_ice(m,n,:),sit(m,n,:),snt(m,n,:),sst(m,n))
             ice_snow_thick(m,n,:)=sit(m,n,:)+snt(m,n,:)
             ! The remapped atmosphere already has a valid initial state.
-            ! New modes retain the previous filtered forcing height through
+            ! Retain the previous filtered forcing height through
             ! activation, then relax toward the next active-column diagnosis.
-            if (surface_tiling_mode==0 .and. any(sic_before<=0. .and. tile_fraction>0.)) blht_max(m,n)=zm(nj)
 
             if (loaded_already.eq.0) then
                 t_hPa(m,n,12) = hourint(tint, t700_now%get_point(m,n), t700_next%get_point(m,n))
@@ -1775,146 +1663,63 @@ PROGRAM ABL
             ug_ref_p_out(m,n)=ug_p_ref
             ug_status_out(m,n)=real(ug_proxy_status)
 
-            if (surface_tiling_mode/=0) then
-              ! A conventional mosaic combines tile flux laws before the
-              ! solver. The matched independent control calls the very
-              ! same routine for one tile at a time (unit internal area).
-              ! A skipped inactive independent tile has no current surface
-              ! flux; clear these outputs rather than retaining its last step.
-              where (tile_fraction<=0.)
-                gflux(m,n,:)=0.
-                lw_net(m,n,:)=0.
-                sw_net(m,n,:)=0.
-                h0(m,n,:)=0.
-                e0(m,n,:)=0.
-              endwhere
-              do tile_first=1,ncat
-                if (surface_tiling_mode==1) then
-                  if (tile_first>1) exit
-                  tile_last=ncat
-                  mosaic_fraction=tile_fraction
-                else
-                  if (tile_fraction(tile_first)<=0.) cycle
-                  tile_last=tile_first
-                  mosaic_fraction=1.
-                endif
+            ! A conventional mosaic combines tile flux laws before the
+            ! solver. The matched independent control calls the very
+            ! same routine for one tile at a time (unit internal area).
+            ! A skipped inactive independent tile has no current surface
+            ! flux; clear these outputs rather than retaining its last step.
+            where (tile_fraction<=0.)
+              gflux(m,n,:)=0.
+              lw_net(m,n,:)=0.
+              sw_net(m,n,:)=0.
+              h0(m,n,:)=0.
+              e0(m,n,:)=0.
+            endwhere
+            do tile_first=1,ncat
+              if (surface_tiling_mode==1) then
+                if (tile_first>1) exit
+                tile_last=ncat
+                mosaic_fraction=tile_fraction
+              else
+                if (tile_fraction(tile_first)<=0.) cycle
+                tile_last=tile_first
+                mosaic_fraction=1.
+              endif
 !$OMP CRITICAL(ABL_PHYSICS_STATE)
-                call integrate_surface_mosaic(nj,nv,ni,tile_last-tile_first+1, &
-                  mosaic_fraction(tile_first:tile_last), albedo(m,n,tile_first:tile_last), &
-                  semis(m,n,tile_first:tile_last), z0(m,n,tile_first:tile_last), &
-                  t_hPa(m,n,:),u_hPa(m,n,:),v_hPa(m,n,:),ug_column,vg_column, &
-                  sdlw,sdsw,slon,rlat(m,n),ha,ps_forcing,ds,dedzm,dedzt,zm,zt, &
-                  sit(m,n,tile_first:tile_last),snt(m,n,tile_first:tile_last),sst(m,n), &
-                  ct_ice(m,n,tile_first:tile_last),dedzs(m,n,:,tile_first:tile_last), &
-                  tsoil(m,n,:,tile_first:tile_last),zsoil(m,n,:,tile_first:tile_last), &
-                  dzeta(m,n,tile_first:tile_last), &
-                  u_each_cat(m,n,:,tile_first:tile_last),v_each_cat(m,n,:,tile_first:tile_last), &
-                  t_each_cat(m,n,:,tile_first:tile_last),q_each_cat(m,n,:,tile_first:tile_last), &
-                  qi_each_cat(m,n,:,tile_first:tile_last),e_each_cat(m,n,:,tile_first:tile_last), &
-                  ep_each_cat(m,n,:,tile_first:tile_last),uw_each_cat(m,n,:,tile_first:tile_last), &
-                  vw_each_cat(m,n,:,tile_first:tile_last),wt_each_cat(m,n,:,tile_first:tile_last), &
-                  wq_each_cat(m,n,:,tile_first:tile_last),wqi_each_cat(m,n,:,tile_first:tile_last), &
-                  km_each_cat(m,n,:,tile_first:tile_last),kh_each_cat(m,n,:,tile_first:tile_last), &
-                  ustar_each_cat(m,n,tile_first:tile_last),p_each_cat(m,n,:,tile_first:tile_last), &
-                  tld_each_cat(m,n,:,tile_first:tile_last),blht_each_cat(m,n,tile_first:tile_last), &
-                  rif_blht_each_cat(m,n,tile_first:tile_last),blht_max(m,n),nudge_level, &
-                  nudge_above_bl,nudge_in_bl,wind_transition_m,p_proxy(:nj),q2m,nudge_q2m, &
-                  gflux(m,n,tile_first:tile_last),lw_net(m,n,tile_first:tile_last), &
-                  sw_net(m,n,tile_first:tile_last),h0(m,n,tile_first:tile_last), &
-                  e0(m,n,tile_first:tile_last),u_era_tile(:,tile_first:tile_last), &
-                  v_era_tile(:,tile_first:tile_last),t_era_tile(:,tile_first:tile_last), &
-                  rate_uv_tile(:,tile_first:tile_last),rate_v_tile(:,tile_first:tile_last), &
-                  rate_t_tile(:,tile_first:tile_last),du_tile(:,tile_first:tile_last), &
-                  dv_tile(:,tile_first:tile_last),dt_tile(:,tile_first:tile_last), &
-                  wind_constraint_tile(:,tile_first:tile_last),constraint_v_tile(:,tile_first:tile_last), &
-                  bl_used(m,n),trans_used(m,n),tke_bl_tile(tile_first:tile_last))
+              call integrate_surface_mosaic(nj,nv,ni,tile_last-tile_first+1, &
+                mosaic_fraction(tile_first:tile_last), albedo(m,n,tile_first:tile_last), &
+                semis(m,n,tile_first:tile_last), z0(m,n,tile_first:tile_last), &
+                t_hPa(m,n,:),u_hPa(m,n,:),v_hPa(m,n,:),ug_column,vg_column, &
+                sdlw,sdsw,slon,rlat(m,n),ha,ps_forcing,ds,dedzm,dedzt,zm,zt, &
+                sit(m,n,tile_first:tile_last),snt(m,n,tile_first:tile_last),sst(m,n), &
+                ct_ice(m,n,tile_first:tile_last),dedzs(m,n,:,tile_first:tile_last), &
+                tsoil(m,n,:,tile_first:tile_last),zsoil(m,n,:,tile_first:tile_last), &
+                dzeta(m,n,tile_first:tile_last), &
+                u_each_cat(m,n,:,tile_first:tile_last),v_each_cat(m,n,:,tile_first:tile_last), &
+                t_each_cat(m,n,:,tile_first:tile_last),q_each_cat(m,n,:,tile_first:tile_last), &
+                qi_each_cat(m,n,:,tile_first:tile_last),e_each_cat(m,n,:,tile_first:tile_last), &
+                ep_each_cat(m,n,:,tile_first:tile_last),uw_each_cat(m,n,:,tile_first:tile_last), &
+                vw_each_cat(m,n,:,tile_first:tile_last),wt_each_cat(m,n,:,tile_first:tile_last), &
+                wq_each_cat(m,n,:,tile_first:tile_last),wqi_each_cat(m,n,:,tile_first:tile_last), &
+                km_each_cat(m,n,:,tile_first:tile_last),kh_each_cat(m,n,:,tile_first:tile_last), &
+                ustar_each_cat(m,n,tile_first:tile_last),p_each_cat(m,n,:,tile_first:tile_last), &
+                tld_each_cat(m,n,:,tile_first:tile_last),blht_each_cat(m,n,tile_first:tile_last), &
+                rif_blht_each_cat(m,n,tile_first:tile_last),blht_max(m,n),nudge_level, &
+                nudge_above_bl,nudge_in_bl,wind_transition_m,p_proxy(:nj),q2m,nudge_q2m, &
+                gflux(m,n,tile_first:tile_last),lw_net(m,n,tile_first:tile_last), &
+                sw_net(m,n,tile_first:tile_last),h0(m,n,tile_first:tile_last), &
+                e0(m,n,tile_first:tile_last),u_era_tile(:,tile_first:tile_last), &
+                v_era_tile(:,tile_first:tile_last),t_era_tile(:,tile_first:tile_last), &
+                rate_uv_tile(:,tile_first:tile_last),rate_v_tile(:,tile_first:tile_last), &
+                rate_t_tile(:,tile_first:tile_last),du_tile(:,tile_first:tile_last), &
+                dv_tile(:,tile_first:tile_last),dt_tile(:,tile_first:tile_last), &
+                wind_constraint_tile(:,tile_first:tile_last),constraint_v_tile(:,tile_first:tile_last), &
+                bl_used(m,n),trans_used(m,n),tke_bl_tile(tile_first:tile_last))
 !$OMP END CRITICAL(ABL_PHYSICS_STATE)
-              enddo
-              ice_snow_thick(m,n,:)=sit(m,n,:)+snt(m,n,:)
-            else
-            do n_si = 1, ncat
-                ! In fixed-thickness experiments an inactive tile cannot
-                ! acquire area within this step. Interactive melt modes
-                ! retain the old integration path until coupling is revised.
-                if (tile_fraction(n_si)<=0. .and. do_si_coupling==-1) cycle
-
-                ! q2m is an atmospheric reference, not a skin boundary.
-
-                ! SOILTDM must see the OLD zsoil/tsoil grid so it can remap
-                ! temperatures if sit+snt changes. Other legacy schemes retain
-                ! their previous grid-regeneration behaviour.
-                if (abs(do_si_coupling) /= 1) then
-                    call compute_dzeta(ice_snow_thick(m,n,n_si), ct_ice(m,n,n_si), dzeta(m,n,n_si), ni)
-                    call subsoilt_dedzs(dedzs(m,n,:,n_si),zsoil(m,n,:,n_si),dzeta(m,n,n_si),ct_ice(m,n,n_si),ni)
-                endif
-
-                ! print *, "TRACK MAIN u:A ",u_each_cat(m,n,31,n_si)
-
-                ! Diagnostic safety: physics_vars holds shared column state.
-!$OMP CRITICAL(ABL_PHYSICS_STATE)
-                call Integrate_NeXtSIM_ABL( &
-                  albedo(m,n,n_si),                                         & ! Internal or from coupler?
-                  t_hPa(m,n,:), u_hPa(m,n,:), v_hPa(m,n,:),                 &
-                  ug_column,vg_column,                                       &
-                  sdlw, sdsw,                                               & ! From file
-                  slon,                                                     & ! See above
-                  semis(m,n,n_si),                                          & ! Internal or from coupler?
-                  rlat(m,n),                                                &
-                  z0(m,n,n_si),                                                    & ! constant z0 for now...Internal or from coupler?
-!                  ct_ice(m,n,n_si),  &
-    !              z0(m,n),                                                  & ! Internal or from coupler?
-!                  taur(m,n),                                                & ! Internal variable
-                  ps_forcing,                                               & ! ERA5 surface pressure
-                  ds, ha, jd,                                               &
-                  nj,                                                       & ! Number of vertical grid points
-                  nv,                                                       & ! Always 6?
-                  dedzm,dedzt,zm,zt,                                        & ! Output grid definitions?
-!                  sic(m,n,n_si), 
-                  sit(m,n,n_si), snt(m,n,n_si),sst(m,n),   & ! used for conductive heat flux !!! WILL NEED THESE TO BE MULTIDIMENSIONAL
-                  u_each_cat(m,n,:,n_si), v_each_cat(m,n,:,n_si), t_each_cat(m,n,:,n_si), &
-                  q_each_cat(m,n,:,n_si), qi_each_cat(m,n,:,n_si),        & ! prognostics
-                  e_each_cat(m,n,:,n_si), ep_each_cat(m,n,:,n_si), uw_each_cat(m,n,:,n_si), &
-                  vw_each_cat(m,n,:,n_si), wt_each_cat(m,n,:,n_si),     & ! prognostics
-                  wq_each_cat(m,n,:,n_si), wqi_each_cat(m,n,:,n_si), km_each_cat(m,n,:,n_si), &
-                  kh_each_cat(m,n,:,n_si), ustar_each_cat(m,n,n_si),  & ! prognostics
-                  p_each_cat(m,n,:,n_si), tld_each_cat(m,n,:,n_si), & 
-                  blht_each_cat(m,n,n_si), rif_blht_each_cat(m,n,n_si),blht_max(m,n),           &  ! prognostics
-                  ni,                                                       &
-                  dedzs(m,n,:,n_si),tsoil(m,n,:,n_si),zsoil(m,n,:,n_si),dzeta(m,n,n_si),         &    ! for "soil" temperatures
-                  ct_ice(m,n,n_si), &
-                  do_si_coupling, nudge_level, nudge_above_bl, nudge_in_bl, nudge_grad, &
-                  wind_transition_m, &
-                  gflux(m,n,n_si), lw_net(m,n,n_si), sw_net(m,n,n_si), h0(m,n,n_si), e0(m,n,n_si), &
-                  u_era_tile(:,n_si), v_era_tile(:,n_si), p_proxy(:nj), q2m, nudge_q2m, &
-                  t_era_tile(:,n_si),rate_uv_tile(:,n_si),rate_t_tile(:,n_si), &
-                  du_tile(:,n_si),dv_tile(:,n_si),dt_tile(:,n_si), &
-                  bl_used(m,n),trans_used(m,n),tke_bl_tile(n_si),wind_constraint_tile(:,n_si), &
-                  rate_v_tile(:,n_si),constraint_v_tile(:,n_si))
-!$OMP END CRITICAL(ABL_PHYSICS_STATE)
-             
-                ! Keep the derived total thickness synchronized with sit/snt.
-                ! In interactive SOILTDM mode these may have changed through melt.
-                ice_snow_thick(m,n,n_si) = sit(m,n,n_si) + snt(m,n,n_si)
-
-                ! If a SOILTDM ice category melts completely, transfer its
-                ! area fraction to the open-water category (ncat). Partial melt
-                ! changes thickness only; concentration remains unchanged.
-                if (do_si_coupling == 1 .and. n_si < ncat) then
-                    if (ice_snow_thick(m,n,n_si) <= 1.e-8) then
-                        sic(m,n,ncat) = min(1., sic(m,n,ncat) + sic(m,n,n_si))
-                        sic(m,n,n_si) = 0.
-                    endif
-                endif
-
-                ! print *, "TRACK MAIN u:B ",u_each_cat(m,n,31,n_si)
- 
             enddo
-            endif ! surface_tiling_mode
-
-            !! After each loop, make sure we update the main arrays with a
-            !merged column. BUT only use this merged array to force the next
-            !timestep if it is a nextsim coupling timestep and we have new ice
-            !inputs
+            ice_snow_thick(m,n,:)=sit(m,n,:)+snt(m,n,:)
+            ! Cell-mean arrays are diagnostic only. The independent profiles
+            ! are never overwritten by cell means; they evolve separately.
             u_sum_cat(:) = 0
             v_sum_cat(:) = 0
             u_Pa_to_z(m,n,:) = 0.
@@ -1943,7 +1748,7 @@ PROGRAM ABL
             ri_bl_by_cat(m,n,:)=-9999.
             stress_bl_by_cat(m,n,:)=-9999.
 
-            ! Refresh after any interactive melting changed the areas.
+            ! Verify fractions used by the diagnostic area means.
             call canonical_tile_fractions(sic(m,n,:),do_tiling.ne.0,tile_fraction,fractions_ok)
             if (.not. fractions_ok) then
               print *, 'Invalid tile fractions at m,n=',m,n,sic(m,n,:)
@@ -1967,8 +1772,7 @@ PROGRAM ABL
               du_out(m,n,:)=du_out(m,n,:)+area_conc*du_tile(:,n_si)
               dv_out(m,n,:)=dv_out(m,n,:)+area_conc*dv_tile(:,n_si)
               dt_out(m,n,:)=dt_out(m,n,:)+area_conc*dt_tile(:,n_si)
-              ! Snapshot each diagnostic before the merged experiment
-              ! overwrites column fields. Inactive/invalid tiles stay missing.
+              ! Inactive/invalid tile depth diagnostics stay missing.
               if (blht_each_cat(m,n,n_si)>=0.) tke_bl_by_cat(m,n,n_si)=blht_each_cat(m,n,n_si)
               if (rif_blht_each_cat(m,n,n_si)>=0.) ri_bl_by_cat(m,n,n_si)=rif_blht_each_cat(m,n,n_si)
               stress_bl_by_cat(m,n,n_si)=min(zm(nj), &
@@ -2047,12 +1851,10 @@ PROGRAM ABL
 !$OMP END DO
 
         time = time + dt;
-        merge_cnt = merge_cnt + ds
 
         if (repeat_forcing.eq.-1) then
             loaded_already = 1
         endif
-        ! print *, "iteration done: merge_cnt is now ",merge_cnt
 !$OMP MASTER
         ! Outputing surface values
         ! surface variable every mnt_out _minutes_
@@ -2187,40 +1989,6 @@ PROGRAM ABL
         ENDIF
 !$OMP END MASTER
 
-        ! I am doing this here rather than in the previous loop because otherwise Met_SI* are not output correctly
-        if (do_tiling.eq.1 .and. surface_tiling_mode==0) then
-!$OMP DO
-          do m = 1, mgr
-            do n = 1, ngr
-              if (do_merge_columns.eq.1) then
-                do n_si = 1,ncat
-                  ! Now reinitialise
-                  u_each_cat(m,n,:,n_si) = u(m,n,:)*1.
-                  v_each_cat(m,n,:,n_si) = v(m,n,:)*1.
-                  t_each_cat(m,n,:,n_si) = t(m,n,:)*1.
-                  q_each_cat(m,n,:,n_si) = q(m,n,:)*1.
-                  qi_each_cat(m,n,:,n_si) = qi(m,n,:)*1.
-                  e_each_cat(m,n,:,n_si) = e(m,n,:)*1.
-                  ep_each_cat(m,n,:,n_si) = ep(m,n,:)*1.
-                  uw_each_cat(m,n,:,n_si) = uw(m,n,:)*1.
-                  vw_each_cat(m,n,:,n_si) = vw(m,n,:)*1.
-                  wt_each_cat(m,n,:,n_si) = wt(m,n,:)*1.
-                  wq_each_cat(m,n,:,n_si) = wq(m,n,:)*1.
-                  wqi_each_cat(m,n,:,n_si) = wqi(m,n,:)*1.
-                  km_each_cat(m,n,:,n_si) = km(m,n,:)*1.
-                  kh_each_cat(m,n,:,n_si) = kh(m,n,:)*1.
-                  ustar_each_cat(m,n,n_si) = ustar(m,n)*1.
-                  p_each_cat(m,n,:,n_si) = p(m,n,:)*1.
-                  tld_each_cat(m,n,:,n_si) = tld(m,n,:)*1.
-                  blht_each_cat(m,n,n_si) = blht(m,n)*1.
-                  rif_blht_each_cat(m,n,n_si) = rif_blht(m,n)*1.
-                enddo
-              endif 
-            enddo
-          enddo
-!$OMP END DO
-        endif
-
       enddo
 
 !$OMP MASTER
@@ -2280,16 +2048,5 @@ PROGRAM ABL
 !      output = t*val0 + (1.-t)*val1
 
     END FUNCTION hourint
-
-    !    write(*,*) "error: unable to open the file", filename
-    !    stop
-    !  endif
-   
-    !  read(unitN,*) out_merge_timestep
-
-    !  close(unitN)
-
-    !END FUNCTION read_merge_timestep
-
 
 END PROGRAM ABL

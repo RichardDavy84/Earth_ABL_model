@@ -8,9 +8,10 @@ Branch: `experiment/conventional-surface-tiling-20261216`. Based on the
 Periodic merging in the legacy approach solves the full ABL separately
 over each surface before averaging the results. That is not conventional
 surface tiling, which first combines the surface exchange laws, then
-solves a single atmospheric column. The latter is implemented here without
-altering the legacy atmospheric integration routine. The example namelist now
-selects mode 1; old namelists that omit the switch still select mode 0.
+solves a single atmospheric column. The branch now contains **only**
+the conventional surface tiling benchmark (mode 1) and matched independent
+columns (mode 2). The old integration routine and instantaneous/periodic
+profile-merging code have been removed. An explicit mode is mandatory.
 
 The new implementation retains each active tile's albedo, emissivity,
 roughness, saturated skin humidity, snow/ice temperatures and energy
@@ -66,8 +67,8 @@ whereas the new operator uses the same flux in the atmosphere and surface
 energy budgets. To separate the architectural effect from that change in
 coupling time discretisation, mode 2 runs the *same new operator* on each
 tile individually, exactly as mode 1 does with a one-element tile array.
-The previous branch's independent-column results remain useful as a
-regression comparison but are not the cleanest matched control.
+Historical results from the earlier integration are not part of the new
+paired experiment design; compare only modes 1 and 2 in production.
 
 ## Heather: run paired simulations
 
@@ -80,6 +81,7 @@ before switching branches if it is locally modified.
 ```bash
 git fetch origin
 git switch experiment/conventional-surface-tiling-20261216
+git pull --ff-only
 make clean && make
 # If using the Olivia-specific makefile directly:
 # make -f Makefile_olivia_gfortran clean
@@ -87,8 +89,9 @@ make clean && make
 export OMP_NUM_THREADS=1
 ```
 
-For both NEW runs retain `do_tiling=1`, `merge_seconds=-1` and your
-current `n_surf_cat` in `&merge_info`, and add ONE key:
+For both runs retain `do_tiling=1` and your current `n_surf_cat` in
+`&merge_info`. **Delete `merge_seconds` from your namelist**, even if set
+to -1. Set the mandatory configuration key:
 
 ```fortran
 surface_tiling_mode = 1, ! CONVENTIONAL_TILING: one common ABL
@@ -99,10 +102,13 @@ For the matched independent experiment change only this key:
 surface_tiling_mode = 2, ! MATCHED_INDEPENDENT: one ABL per active tile
 ```
 
-Mode 0 (default if the key is omitted) is the previous atmospheric
-integration path. It respects legacy merge_seconds. The shared area
-remapper now uses more robust arithmetic in all modes. Neither new
-mode periodically merges.
+There are no other atmospheric configurations. If the mode is omitted,
+set to 0, or outside 1–2, the executable stops before forcing I/O.
+The obsolete `merge_seconds` key is rejected rather than silently ignored.
+The geometry flag `do_tiling` is not an atmospheric method switch.
+Both modes share the area remapper, profile forcing and the same integration
+routine. Each NetCDF output file has the global attributes
+`surface_tiling_mode` and `atmosphere_configuration` for provenance.
 
 Required for both new modes: `do_si_coupling=-1` (prescribed ice and
 snow thickness; soil temperatures still evolve). These modes now support
@@ -158,8 +164,7 @@ geometry no longer requires unused Moorings files; the file-initialised
 path reads the selected product and, if requested, Moorings SST.
 For `repeat_forcing=1` the two new modes now repeat the first 24
 elapsed hours of forcing, correctly wrapping even when the run
-starts at a non-midnight UTC hour. Mode 0 retains the historical
-day-repeat indexing.
+starts at a non-midnight UTC hour.
 
 Retain the same forcing settings within each paired run (fixed-forcing baseline shown):
 ```fortran
@@ -172,9 +177,8 @@ ug_ref_offset_m = 200.0,
 Run separate directories to avoid overwriting NetCDF outputs. The program
 prints the configuration on startup. For the first pair choose the actual
 winter thick_200cm case, then the summer case and other Experiment 1
-cases. For completeness keep one legacy mode-0 run with the same namelist
-and compare it to mode 2. If only one surface is present, the new modes
-must agree; choose a multi-surface case to test the hypothesis.
+cases. If only one surface is present, the two modes must agree;
+choose a multi-surface case to test the hypothesis.
 
 ## Checks and diagnostics
 
@@ -208,8 +212,10 @@ must agree; choose a multi-surface case to test the hypothesis.
 A standalone regression using the actual solver and SOILTDM:
 ```bash
 bash tests/run_surface_flux_tiling.sh
+# After building the full executable, test fail-closed namelist validation:
+bash tests/test_tiling_mode_selection.sh ./ABL.x
 ```
-This requires only gfortran; it does not read forcing or use NetCDF.
+The standalone surface regression requires only gfortran; it does not read forcing or use NetCDF.
 It tests identical surfaces, zero-area tiles, permutation, homogeneous
 air profiles, different heterogeneous skins and fluxes, matched
 independent divergence, five-day fixed winter forcing, a six-hour timestep
@@ -280,3 +286,22 @@ cases still need a clean Olivia build and physical verification. The
 legacy time driver's day-block termination convention is unchanged
 and neither external changing ice geometry nor an atmospheric restart
 workflow was tested.
+
+## Two-configuration cleanup verification (21 December 2026)
+
+The full driver was compiled and linked without the retired integration
+module, using GNU Fortran 14.2.0 and bounds checking. The standalone
+production solver regression passed unchanged. The linked driver passed
+the eight one-point NetCDF simulations above again (single surface,
+time-varying meteorology/file-initialised ice, eight-day area pulse, and
+repeating-day forcing, each for modes 1 and 2). Every numeric variable
+in every output file was exactly equal to its counterpart from commit
+`89cb8d31ebe487a19fcfefc33d54e14e08852000` under the same forcing and
+geometry (1,584 variable comparisons, including coordinates). Both global
+configuration attributes were checked in every new NetCDF file.
+
+The new fail-closed startup regression rejected a missing mode, modes 0,
+3 and -1, a noninteger mode, and an obsolete merge interval of either 10
+or -1 seconds. No invalid configuration reached forcing I/O or created
+NetCDF output. Actual Olivia science cases still need verification after
+a clean build; the two supported numerical integration paths are unchanged.

@@ -1,6 +1,6 @@
-! Conventional surface mosaic and matched independent-column control.
-! The atmosphere uses the legacy E-l closure and COEFFI/SOLVE; only the
-! lower coupling operator is changed. No changes to the legacy routine.
+! The only atmospheric integrator: conventional surface mosaic or one
+! independent ABL per active tile, both using E-l closure and COEFFI/SOLVE.
+! The driver selects the aggregation of the lower coupling operator.
 module surface_flux_tiling
   use physics_vars, only: alpha, betag, fc, grav, rl0, ug, vg, vk, zero, ds, &
        betam, betah, gammam, gammah, pr, z0, deta
@@ -125,7 +125,7 @@ contains
     call hydrostatic_profile(p0,zm,tc,qc,pc)
     theta=tc*(pc(1)/pc)**(rgas/cp)
 
-    ! Set the same constants as Integrate_NeXtSIM_ABL.
+    ! Set shared atmospheric closure constants.
     ds=dt; ug=ug_in; vg=vg_in
     grav=9.807; vk=.4; zero=0.; alpha=.3; rl0=100.
     fc=2.*(2.*pi/86165.)*sin(rlat*pi/180.)

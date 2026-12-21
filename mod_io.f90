@@ -10,7 +10,7 @@
 
 module mod_io
 
-  use ncio, only: nc_create, nc_write_dim, nc_write, nc_size, nc_dims, nc_read
+  use ncio, only: nc_create, nc_write_dim, nc_write, nc_size, nc_dims, nc_read, nc_write_attr
   use datetime_module, only: datetime, timedelta, strptime, c_strftime
   use iso_c_binding
   use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
@@ -814,7 +814,7 @@ double precision function netCDF_time(self, time_in) result(time_out)
 ! Routine to initialise a netCDF file
 !   - We write the x, y, and time dimensions, mask, and lat/lon coords
 !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
-  subroutine init_netCDF(self, fname, mgr, ngr, mask, lon, lat, zm, zt, zp, zgnd, nz)
+  subroutine init_netCDF(self, fname, mgr, ngr, mask, lon, lat, zm, zt, zp, zgnd, nz, surface_tiling_mode)
 
     implicit none
 
@@ -824,7 +824,7 @@ double precision function netCDF_time(self, time_in) result(time_out)
     integer, dimension(:,:), intent(in) :: mask
     real, dimension(:,:), intent(in) :: lon, lat
     real, dimension(:), intent(in), optional :: zm, zt, zp, zgnd
-    integer, intent(in), optional :: nz
+    integer, intent(in), optional :: nz, surface_tiling_mode
 
     ! Working variables
     ! We set time to 0. becuase ncio requires some data for the initial time
@@ -837,6 +837,16 @@ double precision function netCDF_time(self, time_in) result(time_out)
 
     ! Create the file
     call nc_create(self%fname, overwrite=.true., netcdf4=.true.)
+    ! Make the selected architecture discoverable from every output file.
+    if (present(surface_tiling_mode)) then
+      call nc_write_attr(self%fname, "surface_tiling_mode", surface_tiling_mode)
+      select case(surface_tiling_mode)
+      case(1)
+        call nc_write_attr(self%fname, "atmosphere_configuration", "CONVENTIONAL_TILING")
+      case(2)
+        call nc_write_attr(self%fname, "atmosphere_configuration", "MATCHED_INDEPENDENT")
+      end select
+    endif
 
     ! Write dimensions, either three or four, depending on inputs
     call nc_write_dim(self%fname, "x", x=1, dx=1, nx=mgr)
